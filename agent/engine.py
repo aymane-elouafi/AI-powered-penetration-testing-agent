@@ -109,5 +109,10 @@ class Engine:
                 f["kind"], f["title"], f["detail"],
                 f.get("severity", "info"), f.get("confidence", "unconfirmed"), f.get("refs"),
             )
+        # Feedback loop: if this tool came from a KB entry, record whether it paid off
+        # (produced at least one finding) so the entry gets verified or eventually demoted.
+        kid = action.get("knowledge_id")
+        if kid is not None:
+            self.store.record_outcome(kid, worked=len(findings) >= 1)
         self.on_event("result", {"step": step, "tool": tool, "status": result["status"],
                                  "elapsed": result["elapsed"], "findings": len(findings)})

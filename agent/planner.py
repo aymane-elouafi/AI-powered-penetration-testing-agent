@@ -13,6 +13,8 @@ import ipaddress
 
 from .tools.registry import TOOLS, catalogue_text
 
+_UNSET = object()  # sentinel: the research module has not been import-probed yet
+
 # Common web ports — nmap often mislabels app servers (e.g. Juice Shop on 3000 as
 # "ppp"), so we detect web services by PORT as well as by nmap's service name.
 WEB_PORTS = {80, 443, 591, 3000, 5000, 8000, 8008, 8080, 8081, 8443, 8888, 9000, 9090}
@@ -53,6 +55,8 @@ class Planner:
         self.llm = llm
         self._done: set[str] = set()      # signatures of actions already proposed
         self._llm_suggestions = 0
+        self._kb_cache: dict[int, list] = {}   # service_id -> [(tool, knowledge_id), ...]
+        self._research_cls = _UNSET            # cached result of the lazy Research import
 
     def _seen(self, sig: str) -> bool:
         if sig in self._done:
@@ -72,30 +76,49 @@ class Planner:
                                 f"Find live hosts in {cidr} before scanning each.")
 
         # 1b. Scan every in-scope host we have not scanned yet (single /32s + discovered hosts).
-        scan_targets = set(single_hosts(self.scope)) | {h["ip"] for h in state["hosts"]}
+        #
+        # Phantom-host trade-off (assume_up -> whether nmap_scan keeps -Pn):
+        #   * Explicit /32 targets the operator listed: assume_up=True (keep -Pn). On a
+        #     routed net (e.g. HTB) the host may silently drop ICMP/ping probes yet still
+        #     be real, so we must not let nmap's host-discovery declare it dead.
+        #   * Hosts found by the range ping-sweep: assume_up=False (drop -Pn). On a local
+        #     L2 segment a stale Docker/ARP bridge entry can answer the sweep for an
+        #     address with nothing behind it; with -Pn that phantom gets a full port scan
+        #     and burns the whole --host-timeout (~100s). Dropping -Pn lets nmap re-probe
+        #     and skip a truly-dead host in a second or two.
+        explicit = set(single_hosts(self.scope))
+        scan_targets = explicit | {h["ip"] for h in state["hosts"]}
         for ip in sorted(scan_targets):
             if self.scope.contains(ip) and not self._seen(f"scan:{ip}") \
                     and not any(h["ip"] == ip and h["services"] for h in state["hosts"]):
-                return self._mk("nmap_scan", {"target": ip},
+                return self._mk("nmap_scan", {"target": ip, "assume_up": ip in explicit},
                                 f"Scan {ip} for open ports and versions.")
 
-        # 2. Enumerate each open service that has not been enumerated.
+        # 2. Enumerate each open service: rule-based tools first, then any tools the
+        #    learned knowledge base (and web research, on a cache miss) suggests.
         for host in state["hosts"]:
+            if not self.scope.contains(host["ip"]):
+                continue
             for svc in host["services"]:
                 if svc["enumerated"]:
                     continue
-                for tool_name, extra in enum_plan(svc):
+                for tool_name, extra, kid in self._enum_steps(svc):
+                    if tool_name not in TOOLS:   # SAFETY: ignore any suggested tool we don't own
+                        continue
                     sig = f"enum:{svc['id']}:{tool_name}"
                     if self._seen(sig):
                         continue
-                    args = {"target": host["ip"], **extra}
-                    if "port" in TOOLS[tool_name].params:
-                        args["port"] = svc["port"]
-                    if tool_name == "dns_axfr":
-                        args["domain"] = "local"  # best-effort; refined by findings/LLM
+                    args = self._enum_args(tool_name, host["ip"], svc, extra)
+                    if args is None:             # can't fill a required param -> skip (already marked seen)
+                        continue
                     kind = "web" if tool_name.startswith("http") else svc["name"]
-                    return self._mk(tool_name, args,
-                                    f"Enumerate {kind} on {host['ip']}:{svc['port']}.")
+                    tag = "KB-suggested: " if kid is not None else ""
+                    action = self._mk(tool_name, args,
+                                      f"{tag}Enumerate {kind} on {host['ip']}:{svc['port']}.",
+                                      source="kb" if kid is not None else "rule")
+                    if kid is not None:
+                        action["knowledge_id"] = kid
+                    return action
 
         # 3. Look up public exploits for every identified product+version (deterministic).
         for host in state["hosts"]:
@@ -120,12 +143,90 @@ class Planner:
             for svc in host["services"]:
                 if svc["enumerated"]:
                     continue
-                plan = enum_plan(svc)
-                if not plan:   # nothing to enumerate for this service type
+                steps = self._enum_steps(svc)   # rule-based + KB-learned, same as section 2
+                if not steps:   # nothing to enumerate for this service type
                     self.store.mark_enumerated(svc["id"])
                     continue
-                if all(f"enum:{svc['id']}:{t}" in self._done for t, _ in plan):
+                if all(f"enum:{svc['id']}:{t}" in self._done for t, _, _ in steps):
                     self.store.mark_enumerated(svc["id"])
+
+    # ---- enumeration steps: rule-based + learned knowledge base ----
+
+    def _enum_steps(self, svc) -> list[tuple[str, dict, int | None]]:
+        """All enumeration steps for a service: rule-based (knowledge_id None) then
+        KB/research-learned (knowledge_id set). Cached per service so research fires once."""
+        steps: list[tuple[str, dict, int | None]] = [(t, extra, None) for t, extra in enum_plan(svc)]
+        steps += [(tool, {}, kid) for tool, kid in self._kb_tools(svc)]
+        return steps
+
+    def _kb_tools(self, svc) -> list[tuple[str, int]]:
+        """Consult the knowledge base for a service; on a miss, optionally research and
+        persist. Returns only (tool, knowledge_id) pairs whose tool we actually own —
+        the free-text `technique` is never turned into a command."""
+        sid = svc["id"]
+        if sid in self._kb_cache:
+            return self._kb_cache[sid]
+        name = (svc.get("name") or "").lower()
+        version = svc.get("version") or ""
+        entries = self.store.knowledge_for(name, version)
+        if not entries and self._research_ok():
+            entries = self._research_and_store(name, version)
+        out = [(e["suggested_tool"], e["id"]) for e in entries
+               if e["suggested_tool"] in TOOLS]   # SAFETY: drop unknown/None tools
+        self._kb_cache[sid] = out
+        return out
+
+    def _enum_args(self, tool_name: str, host_ip: str, svc, extra: dict) -> dict | None:
+        """Build args for an enumeration tool (rule-based or KB-suggested) from the
+        service context. Returns None if a required param can't be filled safely."""
+        if not self.scope.contains(host_ip):   # validate target against scope, like every step
+            return None
+        t = TOOLS[tool_name]
+        name = (svc.get("name") or "").lower()
+        args = {"target": host_ip, **extra}
+        if "port" in t.params:
+            args["port"] = svc["port"]
+        if "tls" in t.params and "tls" not in args:
+            args["tls"] = svc["port"] in TLS_PORTS or "https" in name or "ssl" in name
+        if "domain" in t.params and "domain" not in args:
+            args["domain"] = "local"   # best-effort; refined by findings/LLM
+        for pname, spec in t.params.items():
+            if spec.get("required") and pname not in args:
+                return None
+        return args
+
+    def _research_ok(self) -> bool:
+        return (self.scope.research_enabled
+                and not self.scope.research_offline_only
+                and self._research_module() is not None)
+
+    def _research_module(self):
+        """Lazily and defensively import Research — it is built in a parallel module and
+        may not exist yet; if the import fails the planner simply skips research."""
+        if self._research_cls is _UNSET:
+            try:
+                from agent.research import Research
+            except Exception:
+                Research = None
+            self._research_cls = Research
+        return self._research_cls
+
+    def _research_and_store(self, name: str, version: str) -> list:
+        """Call the research module with service/version ONLY (never a target IP), persist
+        each result as an unverified KB entry, then return the stored entries."""
+        Research = self._research_module()
+        if Research is None:
+            return []
+        try:
+            results = Research(self.scope).techniques(name, version)
+        except Exception:
+            return []
+        for r in results or []:
+            self.store.add_knowledge(
+                name, version, r.get("technique", ""), r.get("suggested_tool"),
+                r.get("sources") or [], status="unverified",
+            )
+        return self.store.knowledge_for(name, version)
 
     def _ask_llm(self, state) -> dict | None:
         if self.llm is None or self._llm_suggestions >= 3:

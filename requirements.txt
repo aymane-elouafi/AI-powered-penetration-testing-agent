@@ -2,3 +2,6 @@ PyYAML>=6.0
 fastapi>=0.110
 uvicorn[standard]>=0.29
 pydantic>=2.6
+# Web research module (agent/research.py): page extraction + embedding rank.
+trafilatura>=1.8
+numpy>=1.26

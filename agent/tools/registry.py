@@ -205,9 +205,21 @@ _reg(Tool(
     params={
         "target": {"type": "ip", "desc": "host IP", "required": True},
         "ports": {"type": "str", "desc": "e.g. '22,80,445' or 'top1000' or 'all'", "required": False},
+        # assume_up: keep -Pn (skip host discovery, treat host as up). Default True for
+        # explicit /32 targets on routed nets that may drop ping. The planner sets it
+        # False for ping-sweep-discovered hosts so nmap re-probes and skips a dead/phantom
+        # host fast instead of burning the full --host-timeout on it. See planner section 1b.
+        "assume_up": {"type": "bool", "desc": "keep -Pn / treat host as up", "required": False},
     },
     build=lambda a: [
-        "nmap", "-Pn", "-sV", "-sC", "-T4", "--host-timeout", "120s", "-oX", "-",
+        "nmap", *(["-Pn"] if a.get("assume_up", True) else []),
+        # --max-retries 1: don't retransmit probes many times.
+        # --host-timeout: operator-named /32 targets (assume_up) get the full budget;
+        # ping-sweep-discovered hosts get a tighter cap, since those are where a stale
+        # bridge/ARP "phantom" shows up and would otherwise burn the whole timeout on
+        # filtered ports. A responsive host finishes in a few seconds either way.
+        "-sV", "-sC", "-T4", "--max-retries", "1",
+        "--host-timeout", "120s" if a.get("assume_up", True) else "40s", "-oX", "-",
         *(["-p-"] if a.get("ports") == "all"
           else [] if a.get("ports", "top1000") == "top1000"
           else ["-p", str(a["ports"])]),

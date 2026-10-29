@@ -34,9 +34,14 @@ TOOL_TIMEOUT_S = int(os.environ.get("RECON_TOOL_TIMEOUT", "900"))
 MAX_OUTPUT_INLINE = int(os.environ.get("RECON_MAX_INLINE", "4000"))
 
 # Web research (reuses Joy's SearXNG container if it is already running).
+# The joy-searxng container publishes its API on host port 8888 (container 8080),
+# verified with `docker inspect joy-searxng`; its JSON search API is at /search?format=json.
 SEARXNG_URL = os.environ.get("RECON_SEARXNG_URL", "http://127.0.0.1:8888")
+# OpenAI-compatible embeddings endpoint. LM Studio serves the nomic embed model here.
 EMBED_URL = os.environ.get("RECON_EMBED_URL", "http://127.0.0.1:1234/v1/embeddings")
 EMBED_MODEL = os.environ.get("RECON_EMBED_MODEL", "text-embedding-nomic-embed-text-v1.5")
+# How long to wait on the embeddings call (first call loads the model, which is slow).
+EMBED_TIMEOUT_S = int(os.environ.get("RECON_EMBED_TIMEOUT", "120"))
 
 WEB_HOST = os.environ.get("RECON_WEB_HOST", "127.0.0.1")
 WEB_PORT = int(os.environ.get("RECON_WEB_PORT", "8700"))
