@@ -1,0 +1,33 @@
+# Engagement scope. The agent REFUSES to touch anything not listed here.
+# Copy to scope.yaml and edit before every engagement.
+
+engagement: "htb-lab-demo"          # a name for this run, used in reports
+authorized_by: "aymane"             # who authorized it (goes in the audit log)
+
+# Targets the agent may scan. CIDR ranges and single IPs allowed.
+# The container firewall is built from this list — traffic anywhere else is dropped.
+targets:
+  - 127.0.0.1/32                    # local lab containers (demo)
+  # - 10.10.10.0/24                 # e.g. an HTB subnet
+  # - 10.129.0.0/16
+
+# Hosts/ports explicitly excluded even if inside a target range above.
+exclude:
+  - 127.0.0.53/32                   # systemd-resolved, never touch
+
+# Hard limits for the whole run.
+limits:
+  max_steps: 40                     # planner iterations before it must stop
+  max_minutes: 30
+  max_parallel_tools: 2
+
+# How much the agent may do on its own.
+# low    = passive/light checks auto, everything else needs approval
+# medium = standard enumeration auto, intrusive (brute force, big wordlists) needs approval
+# high   = everything on the allowlist auto (still NO exploitation, ever)
+autonomy: "low"
+
+# Web research: look techniques up online when the knowledge base has nothing.
+research:
+  enabled: true
+  offline_only: false               # true during benchmarks / confidential engagements

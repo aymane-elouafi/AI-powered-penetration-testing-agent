@@ -1,0 +1,90 @@
+"""Runs tool commands inside the Kali container — the one place commands execute.
+
+Guarantees, in order, for every command:
+  1. the binary is on the allowlist (no arbitrary programs),
+  2. every IP mentioned in the arguments is in scope,
+  3. no shell metacharacters (commands run argv-style, never through a shell),
+  4. a hard timeout and captured output written to a per-run artifact file.
+
+The container itself has no route to anything but in-scope IPs (see kali/firewall.sh),
+so this is the second lock, not the only one.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import time
+from pathlib import Path
+
+from . import config
+from .scope import Scope, ScopeError, extract_ips
+
+# Programs the agent is ever allowed to invoke. Anything else is refused here.
+ALLOWED_BINARIES = {
+    "nmap", "ffuf", "gobuster", "whatweb", "nikto",
+    "smbclient", "enum4linux-ng", "nbtscan", "rpcclient",
+    "nxc", "netexec", "crackmapexec",
+    "dig", "host", "nslookup", "snmpwalk", "onesixtyone",
+    "curl", "showmount", "ldapsearch", "searchsploit",
+}
+
+# Characters that must never appear in an argument — they only matter to a shell,
+# and we never use a shell, so their presence means something is trying to inject.
+_SHELL_META = set(";|&$`><\n\\")
+
+
+class SandboxError(Exception):
+    pass
+
+
+class Sandbox:
+    def __init__(self, scope: Scope, run_id: int):
+        self.scope = scope
+        self.run_id = run_id
+        self.run_dir = config.RUNS_DIR / str(run_id)
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+
+    def _validate(self, argv: list[str]) -> None:
+        if not argv:
+            raise SandboxError("empty command")
+        binary = Path(argv[0]).name
+        if binary not in ALLOWED_BINARIES:
+            raise SandboxError(f"binary {binary!r} is not on the allowlist")
+        for arg in argv:
+            if any(c in _SHELL_META for c in arg):
+                raise SandboxError(f"argument {arg!r} contains shell metacharacters")
+        # Any IP that appears anywhere in the command must be in scope.
+        for arg in argv:
+            for ip in extract_ips(arg):
+                if not self.scope.contains(ip):
+                    raise ScopeError(f"command targets {ip!r}, which is out of scope")
+
+    def run(self, argv: list[str], action_id: int, timeout: int | None = None) -> dict:
+        """Validate then execute `argv` inside the container. Returns status + artifact path."""
+        self._validate(argv)
+        timeout = timeout or config.TOOL_TIMEOUT_S
+        artifact = self.run_dir / f"action-{action_id}-{Path(argv[0]).name}.txt"
+
+        docker_cmd = [
+            "docker", "exec", config.KALI_CONTAINER,
+            "timeout", "--signal=KILL", str(timeout), *argv,
+        ]
+        started = time.time()
+        try:
+            proc = subprocess.run(
+                docker_cmd, capture_output=True, text=True,
+                timeout=timeout + 15,  # outer guard in case `timeout` itself wedges
+            )
+            out = (proc.stdout or "") + ("\n[stderr]\n" + proc.stderr if proc.stderr else "")
+            status = "done" if proc.returncode == 0 else ("timeout" if proc.returncode == 137 else "error")
+        except subprocess.TimeoutExpired as e:
+            out = (e.stdout or "") + "\n[killed: outer timeout]\n"
+            status = "timeout"
+
+        artifact.write_text(out)
+        return {
+            "status": status,
+            "artifact": str(artifact),
+            "output": out,
+            "elapsed": round(time.time() - started, 1),
+        }

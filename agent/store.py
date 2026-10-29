@@ -1,0 +1,211 @@
+"""Persistence: the state map, the audit log, and the learned knowledge base.
+
+One SQLite file. The state map (hosts/services/findings) is per run; the
+knowledge base (playbooks) is shared across runs so the agent improves over time.
+Every action the agent takes is written to the audit log before it runs.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from pathlib import Path
+
+from . import config
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  engagement TEXT, authorized_by TEXT,
+  started REAL, finished REAL, status TEXT, autonomy TEXT
+);
+CREATE TABLE IF NOT EXISTS hosts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id INTEGER, ip TEXT, state TEXT DEFAULT 'up',
+  UNIQUE(run_id, ip)
+);
+CREATE TABLE IF NOT EXISTS services (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  host_id INTEGER, port INTEGER, proto TEXT DEFAULT 'tcp',
+  name TEXT, product TEXT, version TEXT,
+  enumerated INTEGER DEFAULT 0,
+  UNIQUE(host_id, port, proto)
+);
+CREATE TABLE IF NOT EXISTS findings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id INTEGER, host_id INTEGER, service_id INTEGER,
+  kind TEXT, title TEXT, detail TEXT,
+  severity TEXT DEFAULT 'info',          -- info|low|medium|high|critical
+  confidence TEXT DEFAULT 'unconfirmed', -- unconfirmed|likely|confirmed
+  refs TEXT,                             -- JSON list of {type,id,url}
+  created REAL
+);
+CREATE TABLE IF NOT EXISTS actions (           -- the audit log: every step, before it runs
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id INTEGER, step INTEGER,
+  tool TEXT, args TEXT, target TEXT, tier TEXT,
+  rationale TEXT,                        -- the planner's one-line reason
+  decision TEXT,                         -- auto|approved|denied|blocked
+  status TEXT,                           -- pending|running|done|error|timeout
+  artifact TEXT,                         -- path to full output
+  summary TEXT, started REAL, finished REAL
+);
+CREATE TABLE IF NOT EXISTS knowledge (         -- learned playbooks, shared across runs
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  service TEXT, version_pat TEXT,        -- e.g. 'smb', 'samba 3.'
+  technique TEXT, suggested_tool TEXT,
+  sources TEXT,                          -- JSON list of urls
+  status TEXT DEFAULT 'unverified',      -- unverified|verified|demoted
+  used INTEGER DEFAULT 0, worked INTEGER DEFAULT 0,
+  created REAL, updated REAL
+);
+"""
+
+
+class Store:
+    def __init__(self, path: str | Path = config.DB_PATH):
+        self.db = sqlite3.connect(str(path))
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript(SCHEMA)
+        self.db.commit()
+
+    # ---- runs ----
+
+    def start_run(self, scope) -> int:
+        cur = self.db.execute(
+            "INSERT INTO runs(engagement,authorized_by,started,status,autonomy) VALUES(?,?,?,?,?)",
+            (scope.engagement, scope.authorized_by, time.time(), "running", scope.autonomy),
+        )
+        self.db.commit()
+        return cur.lastrowid
+
+    def finish_run(self, run_id: int, status: str = "done") -> None:
+        self.db.execute("UPDATE runs SET finished=?,status=? WHERE id=?", (time.time(), status, run_id))
+        self.db.commit()
+
+    # ---- state map ----
+
+    def upsert_host(self, run_id: int, ip: str) -> int:
+        self.db.execute("INSERT OR IGNORE INTO hosts(run_id,ip) VALUES(?,?)", (run_id, ip))
+        self.db.commit()
+        return self.db.execute("SELECT id FROM hosts WHERE run_id=? AND ip=?", (run_id, ip)).fetchone()["id"]
+
+    def upsert_service(self, host_id: int, port: int, proto: str, name="", product="", version="") -> int:
+        self.db.execute(
+            """INSERT INTO services(host_id,port,proto,name,product,version) VALUES(?,?,?,?,?,?)
+               ON CONFLICT(host_id,port,proto) DO UPDATE SET
+                 name=COALESCE(NULLIF(excluded.name,''),services.name),
+                 product=COALESCE(NULLIF(excluded.product,''),services.product),
+                 version=COALESCE(NULLIF(excluded.version,''),services.version)""",
+            (host_id, port, proto, name, product, version),
+        )
+        self.db.commit()
+        return self.db.execute(
+            "SELECT id FROM services WHERE host_id=? AND port=? AND proto=?", (host_id, port, proto)
+        ).fetchone()["id"]
+
+    def mark_enumerated(self, service_id: int) -> None:
+        self.db.execute("UPDATE services SET enumerated=1 WHERE id=?", (service_id,))
+        self.db.commit()
+
+    def add_finding(self, run_id, host_id, service_id, kind, title, detail,
+                    severity="info", confidence="unconfirmed", refs=None) -> int:
+        cur = self.db.execute(
+            """INSERT INTO findings(run_id,host_id,service_id,kind,title,detail,severity,confidence,refs,created)
+               VALUES(?,?,?,?,?,?,?,?,?,?)""",
+            (run_id, host_id, service_id, kind, title, detail, severity, confidence,
+             json.dumps(refs or []), time.time()),
+        )
+        self.db.commit()
+        return cur.lastrowid
+
+    # ---- audit log ----
+
+    def log_action(self, run_id, step, tool, args, target, tier, rationale, decision) -> int:
+        cur = self.db.execute(
+            """INSERT INTO actions(run_id,step,tool,args,target,tier,rationale,decision,status,started)
+               VALUES(?,?,?,?,?,?,?,?,?,?)""",
+            (run_id, step, tool, json.dumps(args), target, tier, rationale, decision, "pending", time.time()),
+        )
+        self.db.commit()
+        return cur.lastrowid
+
+    def finish_action(self, action_id, status, artifact="", summary="") -> None:
+        self.db.execute(
+            "UPDATE actions SET status=?,artifact=?,summary=?,finished=? WHERE id=?",
+            (status, artifact, summary[: config.MAX_OUTPUT_INLINE], time.time(), action_id),
+        )
+        self.db.commit()
+
+    # ---- knowledge base ----
+
+    def knowledge_for(self, service: str, version: str = "") -> list[sqlite3.Row]:
+        rows = self.db.execute(
+            "SELECT * FROM knowledge WHERE service=? AND status!='demoted' ORDER BY worked DESC, used DESC LIMIT 10",
+            (service.lower(),),
+        ).fetchall()
+        v = (version or "").lower()
+        return [r for r in rows if not r["version_pat"] or r["version_pat"] in v]
+
+    def add_knowledge(self, service, version_pat, technique, suggested_tool, sources, status="unverified") -> int:
+        now = time.time()
+        cur = self.db.execute(
+            """INSERT INTO knowledge(service,version_pat,technique,suggested_tool,sources,status,created,updated)
+               VALUES(?,?,?,?,?,?,?,?)""",
+            (service.lower(), (version_pat or "").lower(), technique, suggested_tool,
+             json.dumps(sources or []), status, now, now),
+        )
+        self.db.commit()
+        return cur.lastrowid
+
+    def record_outcome(self, knowledge_id: int, worked: bool) -> None:
+        """Feedback loop: an entry that keeps working gets verified; one that keeps failing gets demoted."""
+        self.db.execute(
+            "UPDATE knowledge SET used=used+1, worked=worked+?, updated=? WHERE id=?",
+            (1 if worked else 0, time.time(), knowledge_id),
+        )
+        row = self.db.execute("SELECT used,worked FROM knowledge WHERE id=?", (knowledge_id,)).fetchone()
+        if row:
+            if row["worked"] >= 2:
+                self.db.execute("UPDATE knowledge SET status='verified' WHERE id=?", (knowledge_id,))
+            elif row["used"] >= 4 and row["worked"] == 0:
+                self.db.execute("UPDATE knowledge SET status='demoted' WHERE id=?", (knowledge_id,))
+        self.db.commit()
+
+    # ---- read helpers for the planner + report ----
+
+    def state_summary(self, run_id: int) -> dict:
+        hosts = self.db.execute("SELECT * FROM hosts WHERE run_id=?", (run_id,)).fetchall()
+        out = []
+        for h in hosts:
+            svcs = self.db.execute("SELECT * FROM services WHERE host_id=? ORDER BY port", (h["id"],)).fetchall()
+            out.append({
+                "ip": h["ip"],
+                "services": [dict(s) for s in svcs],
+            })
+        findings = self.db.execute(
+            "SELECT * FROM findings WHERE run_id=? ORDER BY created", (run_id,)
+        ).fetchall()
+        return {"hosts": out, "findings": [dict(f) for f in findings]}
+
+    def resolve_context(self, run_id: int, ip: str, port: int | None) -> tuple[int | None, int | None]:
+        """Map an action's target (ip, port) to (host_id, service_id) for apply()."""
+        row = self.db.execute("SELECT id FROM hosts WHERE run_id=? AND ip=?", (run_id, ip)).fetchone()
+        if not row:
+            return None, None
+        host_id = row["id"]
+        if port is None:
+            return host_id, None
+        srow = self.db.execute(
+            "SELECT id FROM services WHERE host_id=? AND port=?", (host_id, port)
+        ).fetchone()
+        return host_id, (srow["id"] if srow else None)
+
+    def recent_actions(self, run_id: int, limit: int = 100) -> list[sqlite3.Row]:
+        return self.db.execute(
+            "SELECT * FROM actions WHERE run_id=? ORDER BY id DESC LIMIT ?", (run_id, limit)
+        ).fetchall()
+
+    def close(self) -> None:
+        self.db.close()

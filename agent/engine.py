@@ -1,0 +1,113 @@
+"""The run loop: plan → gate → execute → parse → record, until done or out of budget.
+
+The gate is where autonomy is enforced: tools whose tier the scope permits run
+automatically; everything else is handed to `approve_cb`, which the CLI or web UI
+answers. Exploitation tools can never be auto-approved (scope.auto_allowed).
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Callable
+
+from . import container
+from .llm import LLM
+from .planner import Planner
+from .report import write_report
+from .sandbox import Sandbox, SandboxError
+from .scope import ScopeError
+from .store import Store
+from .tools.registry import TOOLS, ToolContext
+
+# approve_cb(action: dict) -> bool. Default denies anything needing approval (safe default).
+ApproveCb = Callable[[dict], bool]
+
+
+class Engine:
+    def __init__(self, scope, store: Store, llm: LLM | None = None,
+                 on_event: Callable[[str, dict], None] | None = None):
+        self.scope = scope
+        self.store = store
+        self.llm = llm
+        self.on_event = on_event or (lambda kind, data: None)
+
+    def run(self, approve_cb: ApproveCb | None = None, manage_container=True, vpn_ovpn=None) -> int:
+        approve_cb = approve_cb or (lambda action: False)
+        run_id = self.store.start_run(self.scope)
+        self.on_event("run_start", {"run_id": run_id, "engagement": self.scope.engagement})
+
+        if manage_container:
+            self.on_event("container", {"msg": "starting Kali container with scope firewall"})
+            container.ensure(self.scope, vpn_ovpn)
+
+        sandbox = Sandbox(self.scope, run_id)
+        planner = Planner(self.scope, self.store, run_id, llm=self.llm)
+        deadline = time.time() + self.scope.max_minutes * 60
+        step = 0
+        status = "error"
+
+        try:
+            while step < self.scope.max_steps and time.time() < deadline:
+                action = planner.next_action()
+                if action is None:
+                    self.on_event("idle", {"msg": "nothing left to do"})
+                    break
+                step += 1
+                self._execute(step, action, sandbox, planner, approve_cb)
+            status = "done"
+        except KeyboardInterrupt:
+            status = "aborted"
+        finally:
+            self.store.finish_run(run_id, status)
+            report = write_report(self.store, run_id)
+            if manage_container:
+                container.stop()
+            self.on_event("run_end", {"run_id": run_id, "report": str(report)})
+        return run_id
+
+    def _execute(self, step, action, sandbox, planner, approve_cb) -> None:
+        tool = action["tool"]
+        # Gate.
+        if self.scope.auto_allowed(action["tier"]):
+            decision = "auto"
+        else:
+            self.on_event("approval_needed", {"step": step, **action})
+            decision = "approved" if approve_cb(action) else "denied"
+
+        action_id = self.store.log_action(
+            action["run_id"] if "run_id" in action else planner.run_id,
+            step, tool, action["args"], action["target"], action["tier"],
+            action["rationale"], decision,
+        )
+        self.on_event("step", {"step": step, "tool": tool, "target": action["target"],
+                               "decision": decision, "rationale": action["rationale"],
+                               "source": action["source"]})
+        if decision == "denied":
+            self.store.finish_action(action_id, "error", summary="denied by operator")
+            return
+
+        # Build + run.
+        try:
+            argv = TOOLS[tool].build(action["args"])
+            result = sandbox.run(argv, action_id)
+        except (SandboxError, ScopeError) as e:
+            self.store.finish_action(action_id, "blocked", summary=str(e))
+            self.on_event("blocked", {"step": step, "tool": tool, "reason": str(e)})
+            return
+
+        # Record raw result, then parse into findings.
+        self.store.finish_action(action_id, result["status"], result["artifact"],
+                                 result["output"][:2000])
+        host_id, service_id = self.store.resolve_context(
+            planner.run_id, action["args"].get("target", ""), action["args"].get("port")
+        )
+        ctx = ToolContext(self.store, planner.run_id, host_id, service_id, scope=self.scope)
+        findings = TOOLS[tool].apply(result["output"], ctx)
+        for f in findings:
+            self.store.add_finding(
+                planner.run_id, f.get("host_id"), f.get("service_id"),
+                f["kind"], f["title"], f["detail"],
+                f.get("severity", "info"), f.get("confidence", "unconfirmed"), f.get("refs"),
+            )
+        self.on_event("result", {"step": step, "tool": tool, "status": result["status"],
+                                 "elapsed": result["elapsed"], "findings": len(findings)})

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>recon-agent</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header>
+  <h1>recon&#8209;agent <span class="sub">authorized recon &amp; footprinting</span></h1>
+  <div class="controls">
+    <input id="scope" value="config/scope.yaml" spellcheck="false" aria-label="scope file path">
+    <button id="start">Start run</button>
+    <span id="status" class="status idle">idle</span>
+  </div>
+</header>
+
+<main>
+  <section class="col">
+    <h2>Activity</h2>
+    <div id="log" class="log" aria-live="polite"></div>
+  </section>
+
+  <section class="col">
+    <h2>Approvals</h2>
+    <div id="approvals" class="approvals"><p class="empty">Gated steps will appear here.</p></div>
+
+    <h2>Findings</h2>
+    <div id="findings" class="findings"><p class="empty">No findings yet.</p></div>
+
+    <div class="report-row">
+      <button id="report" disabled>Open report</button>
+    </div>
+  </section>
+</main>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

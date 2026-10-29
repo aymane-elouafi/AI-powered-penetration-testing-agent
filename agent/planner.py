@@ -1,0 +1,189 @@
+"""Decides the next action.
+
+Core flow is DETERMINISTIC on purpose — discovery, per-service enumeration and
+exploit lookup happen by rule, not by the model's judgement, because a small local
+model misses obvious things. The LLM is an *advisor*: once the rule-based queue is
+empty it may suggest ONE more action, which is then validated against the tool
+catalogue and the scope before it can run. The model never executes anything.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+
+from .tools.registry import TOOLS, catalogue_text
+
+# Common web ports — nmap often mislabels app servers (e.g. Juice Shop on 3000 as
+# "ppp"), so we detect web services by PORT as well as by nmap's service name.
+WEB_PORTS = {80, 443, 591, 3000, 5000, 8000, 8008, 8080, 8081, 8443, 8888, 9000, 9090}
+TLS_PORTS = {443, 8443}
+SMB_PORTS = {139, 445}
+DNS_PORTS = {53}
+
+
+def enum_plan(svc: dict) -> list[tuple[str, dict]]:
+    """The enumeration tools to run for a service, keyed off port and nmap's name."""
+    name = (svc.get("name") or "").lower()
+    port = svc.get("port")
+    if port in WEB_PORTS or "http" in name or "ssl" in name:
+        tls = port in TLS_PORTS or "https" in name or "ssl" in name
+        return [("http_fingerprint", {"tls": tls}), ("http_dirs", {"tls": tls})]
+    if port in SMB_PORTS or name in ("microsoft-ds", "netbios-ssn", "smb"):
+        return [("smb_enum", {})]
+    if port in DNS_PORTS or name == "domain":
+        return [("dns_axfr", {})]
+    return []
+
+def single_hosts(scope) -> list[str]:
+    """/32 targets, scanned directly without a discovery sweep."""
+    return [str(n.network_address) for n in scope.targets
+            if n.num_addresses == 1 and scope.contains(str(n.network_address))]
+
+
+def ranges(scope) -> list[str]:
+    """Multi-host networks, which get a ping sweep first."""
+    return [str(n) for n in scope.targets if n.num_addresses > 1]
+
+
+class Planner:
+    def __init__(self, scope, store, run_id, llm=None):
+        self.scope = scope
+        self.store = store
+        self.run_id = run_id
+        self.llm = llm
+        self._done: set[str] = set()      # signatures of actions already proposed
+        self._llm_suggestions = 0
+
+    def _seen(self, sig: str) -> bool:
+        if sig in self._done:
+            return True
+        self._done.add(sig)
+        return False
+
+    def next_action(self) -> dict | None:
+        """Return the next action dict, or None when there is nothing left to do."""
+        state = self.store.state_summary(self.run_id)
+        known_ips = {h["ip"] for h in state["hosts"]}
+
+        # 1a. Ping-sweep each range once to find live hosts.
+        for cidr in ranges(self.scope):
+            if not self._seen(f"discover:{cidr}"):
+                return self._mk("host_discovery", {"target": cidr},
+                                f"Find live hosts in {cidr} before scanning each.")
+
+        # 1b. Scan every in-scope host we have not scanned yet (single /32s + discovered hosts).
+        scan_targets = set(single_hosts(self.scope)) | {h["ip"] for h in state["hosts"]}
+        for ip in sorted(scan_targets):
+            if self.scope.contains(ip) and not self._seen(f"scan:{ip}") \
+                    and not any(h["ip"] == ip and h["services"] for h in state["hosts"]):
+                return self._mk("nmap_scan", {"target": ip},
+                                f"Scan {ip} for open ports and versions.")
+
+        # 2. Enumerate each open service that has not been enumerated.
+        for host in state["hosts"]:
+            for svc in host["services"]:
+                if svc["enumerated"]:
+                    continue
+                for tool_name, extra in enum_plan(svc):
+                    sig = f"enum:{svc['id']}:{tool_name}"
+                    if self._seen(sig):
+                        continue
+                    args = {"target": host["ip"], **extra}
+                    if "port" in TOOLS[tool_name].params:
+                        args["port"] = svc["port"]
+                    if tool_name == "dns_axfr":
+                        args["domain"] = "local"  # best-effort; refined by findings/LLM
+                    kind = "web" if tool_name.startswith("http") else svc["name"]
+                    return self._mk(tool_name, args,
+                                    f"Enumerate {kind} on {host['ip']}:{svc['port']}.")
+
+        # 3. Look up public exploits for every identified product+version (deterministic).
+        for host in state["hosts"]:
+            for svc in host["services"]:
+                verstr = " ".join(x for x in (svc["product"], svc["version"]) if x).strip()
+                if verstr and not self._seen(f"sploit:{verstr.lower()}"):
+                    return self._mk("searchsploit", {"query": verstr},
+                                    f"Check Exploit-DB for {verstr}.")
+
+        # 4. Mark services enumerated (so we don't loop) once their enum tools have run.
+        self._mark_enumerated(state)
+
+        # 5. Optional: let the LLM suggest one extra step from the catalogue.
+        suggestion = self._ask_llm(state)
+        if suggestion:
+            return suggestion
+
+        return None
+
+    def _mark_enumerated(self, state) -> None:
+        for host in state["hosts"]:
+            for svc in host["services"]:
+                if svc["enumerated"]:
+                    continue
+                plan = enum_plan(svc)
+                if not plan:   # nothing to enumerate for this service type
+                    self.store.mark_enumerated(svc["id"])
+                    continue
+                if all(f"enum:{svc['id']}:{t}" in self._done for t, _ in plan):
+                    self.store.mark_enumerated(svc["id"])
+
+    def _ask_llm(self, state) -> dict | None:
+        if self.llm is None or self._llm_suggestions >= 3:
+            return None
+        self._llm_suggestions += 1
+        sys = (
+            "You are a recon assistant on an AUTHORIZED lab engagement. "
+            "Suggest at most ONE more read-only enumeration step, chosen ONLY from the tool list. "
+            "Reply with JSON: {\"tool\":name,\"args\":{...},\"rationale\":\"...\"} or {\"stop\":true}. "
+            "Do not suggest exploitation. Do not invent tools or targets."
+        )
+        user = (
+            f"Tools:\n{catalogue_text(self.scope)}\n\n"
+            f"Current findings (summarised):\n{self._state_brief(state)}\n\n"
+            "What single step would most likely reveal something new? JSON only."
+        )
+        try:
+            obj = self.llm.chat_json([{"role": "system", "content": sys},
+                                      {"role": "user", "content": user}], max_tokens=512)
+        except Exception:
+            return None
+        if not obj or obj.get("stop"):
+            return None
+        return self._validate_suggestion(obj)
+
+    def _validate_suggestion(self, obj) -> dict | None:
+        tool = obj.get("tool")
+        args = obj.get("args") or {}
+        if tool not in TOOLS or not isinstance(args, dict):
+            return None
+        t = TOOLS[tool]
+        for pname, spec in t.params.items():
+            if spec.get("required") and pname not in args:
+                return None
+        target = str(args.get("target", ""))
+        if "target" in t.params and not self.scope.contains(target):
+            return None
+        sig = f"llm:{tool}:{sorted(args.items())}"
+        if self._seen(sig):
+            return None
+        return self._mk(tool, args, (obj.get("rationale") or "LLM-suggested step")[:200], source="llm")
+
+    @staticmethod
+    def _state_brief(state) -> str:
+        lines = []
+        for h in state["hosts"]:
+            svcs = ", ".join(
+                f"{s['port']}/{s['name']} {s['product']} {s['version']}".strip() for s in h["services"]
+            ) or "no open ports yet"
+            lines.append(f"{h['ip']}: {svcs}")
+        for f in state["findings"][-15:]:
+            lines.append(f"  * [{f['severity']}] {f['title']}")
+        return "\n".join(lines) or "nothing yet"
+
+    def _mk(self, tool, args, rationale, source="rule") -> dict:
+        t = TOOLS[tool]
+        return {
+            "tool": tool, "args": args, "tier": t.tier,
+            "target": str(args.get("target", args.get("query", ""))),
+            "rationale": rationale, "source": source,
+        }
