@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import ipaddress
 
+from .sandbox import ALLOWED_BINARIES, SandboxError, validate_argv
+from .scope import ScopeError, extract_ips
 from .tools.registry import TOOLS, catalogue_text
 
 _UNSET = object()  # sentinel: the research module has not been import-probed yet
@@ -234,12 +236,16 @@ class Planner:
         self._llm_suggestions += 1
         sys = (
             "You are a recon assistant on an AUTHORIZED lab engagement. "
-            "Suggest at most ONE more read-only enumeration step, chosen ONLY from the tool list. "
+            "Suggest at most ONE more enumeration step, chosen ONLY from the tool list. "
+            "For a case the typed tools don't cover you may use run_command with a single "
+            "command line that uses one of the allowed binaries — it will require operator "
+            "approval. No pipes, redirects, or shell operators; put only in-scope IPs in it. "
             "Reply with JSON: {\"tool\":name,\"args\":{...},\"rationale\":\"...\"} or {\"stop\":true}. "
-            "Do not suggest exploitation. Do not invent tools or targets."
+            "Never suggest exploitation or running an exploit. Do not invent tools or targets."
         )
         user = (
             f"Tools:\n{catalogue_text(self.scope)}\n\n"
+            f"Allowed binaries for run_command: {', '.join(sorted(ALLOWED_BINARIES))}\n\n"
             f"Current findings (summarised):\n{self._state_brief(state)}\n\n"
             "What single step would most likely reveal something new? JSON only."
         )
@@ -261,6 +267,25 @@ class Planner:
         for pname, spec in t.params.items():
             if spec.get("required") and pname not in args:
                 return None
+        # Restricted shell: run the full sandbox gate on the proposed command now, so a
+        # command with a disallowed binary, a shell metacharacter, or an out-of-scope IP
+        # is dropped before it ever becomes a pending approval.
+        if tool == "run_command":
+            try:
+                argv = t.build(args)
+                validate_argv(self.scope, argv)
+            except (SandboxError, ScopeError, KeyError, TypeError):
+                return None
+            ips = [ip for a in argv for ip in extract_ips(a)]
+            if not ips:          # an ad-hoc command must name an in-scope target
+                return None
+            sig = f"llm:run_command:{args.get('command','')}"
+            if self._seen(sig):
+                return None
+            action = self._mk(tool, args, (obj.get("rationale") or "LLM-suggested command")[:200],
+                              source="llm")
+            action["target"] = ips[0]
+            return action
         target = str(args.get("target", ""))
         if "target" in t.params and not self.scope.contains(target):
             return None

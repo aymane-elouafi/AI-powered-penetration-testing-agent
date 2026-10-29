@@ -68,24 +68,48 @@ asking; exploitation is never auto), and `limits`.
 
 | Tier | Tools | Runs |
 |------|-------|------|
-| low | nmap, whatweb, smb_enum, dns_axfr, searchsploit | auto at autonomy ≥ low |
+| low | nmap, host_discovery, whatweb, smb_enum, dns_axfr, searchsploit | auto at autonomy ≥ low |
 | medium | ffuf directory brute-force | auto at autonomy ≥ medium, else asks |
+| shell | `run_command` (ad-hoc command, allowed binary) | **always** asks — never auto |
 | exploit | — | never automated |
+
+## Knowledge base + web research (the "brain")
+
+Before enumerating a service the planner consults a persistent knowledge base
+(`knowledge` table). On a miss, if research is enabled it looks the service up on the
+web (`agent/research.py`: SearXNG → page extraction → local-embedding ranking) and
+saves what it learns as **unverified**, promoting entries that actually produce
+findings and demoting ones that don't — so the agent improves across runs. Web text is
+untrusted: it can only *select* from a fixed technique vocabulary and is mapped to the
+tool allow-list; it is never turned into a command. Set `research.offline_only: true`
+to disable all web access (and for reproducible benchmarks).
+
+## Restricted shell
+
+`run_command` lets the agent (via its LLM advisor) propose a single ad-hoc command for
+a case the typed tools don't cover — a specific NSE script, an `smbclient` action,
+curling a discovered path. It goes through the exact same gate as everything else
+(binary on the allow-list, every IP in scope, no shell metacharacters — commands run
+argv-style, never through a shell) and it **always** requires operator approval,
+regardless of autonomy. It still cannot run exploits.
 
 ## Layout
 
 ```
-agent/        scope, sandbox, container, store, tools, parsers, planner, llm, engine, cli
+agent/        scope, sandbox, container, store, tools, parsers, planner, research, llm, engine, cli
 kali/         Dockerfile + firewall.sh + entrypoint.sh (the locked-down toolbox)
 web/          FastAPI app + single-page UI
 config/       scope files
-data/         SQLite DB + per-run raw tool output
+data/         SQLite DB (state + audit log + knowledge base) + per-run raw tool output
 reports/      generated Markdown reports
-tests/        logic tests (no Docker/LLM needed): python tests/test_core.py
+tests/        logic tests (no Docker/LLM/network): python tests/test_core.py (also test_research, test_kb, test_shell)
 ```
 
 ## Status
 
-v1: rule-based flow, 7 typed tools, container sandbox, CLI + web UI, Markdown report.
-Planned: restricted shell with approval, persistent knowledge base + web research,
-cross-run experience memory, multi-host internal sweeps, benchmark scoring on retired boxes.
+- **v1** — rule-based flow, typed tools, container sandbox, CLI + web UI, Markdown report.
+- **v2** — persistent knowledge base + web research (`agent/research.py`).
+- **v3** — restricted shell (`run_command`) with the approval queue.
+
+Planned: cross-run experience weighting, multi-host internal sweeps, benchmark scoring
+on retired HTB boxes.

@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import shutil
 from dataclasses import dataclass
 from typing import Callable
 
 from ..parsers.nmap import parse_nmap_xml
+from ..sandbox import SandboxError
+from ..scope import extract_ips
 
 
 @dataclass
@@ -184,6 +187,32 @@ def _apply_dns_axfr(output: str, ctx: ToolContext) -> list[dict]:
 # the tools
 # --------------------------------------------------------------------------
 
+def _build_shell(a: dict) -> list[str]:
+    """Split a restricted-shell command string into argv. No shell is ever involved —
+    the string is tokenised here and each token is checked by the sandbox before it runs."""
+    try:
+        argv = shlex.split(a["command"])
+    except ValueError as e:
+        raise SandboxError(f"could not parse command: {e}")
+    if not argv:
+        raise SandboxError("empty command")
+    return argv
+
+
+def _apply_shell(output: str, ctx: ToolContext) -> list[dict]:
+    # Output of an ad-hoc command is unstructured; record a compact, readable finding
+    # and leave the full output in the artifact file for the operator.
+    text = output.strip()
+    if not text:
+        return []
+    head = "\n".join(text.splitlines()[:25])
+    return [{
+        "host_id": ctx.host_id, "service_id": ctx.service_id, "kind": "command-output",
+        "title": "Restricted-shell command output",
+        "detail": head[:1500], "severity": "info",
+    }]
+
+
 TOOLS: dict[str, Tool] = {}
 
 
@@ -287,6 +316,18 @@ _reg(Tool(
     params={"query": {"type": "str", "desc": "e.g. 'vsftpd 2.3.4' or 'Samba 3.0.20'", "required": True}},
     build=lambda a: ["searchsploit", "--json", *a["query"].split()],
     apply=_apply_searchsploit,
+))
+
+_reg(Tool(
+    name="run_command", tier="shell",
+    description="Run one ad-hoc command using an allowed recon binary, for a case the "
+                "typed tools don't cover (e.g. a specific NSE script, an smbclient action, "
+                "curling a discovered path). ALWAYS requires operator approval; no shell, no "
+                "pipes/redirects; the binary must be on the allow-list and every IP in scope.",
+    params={"command": {"type": "str", "desc": "full command line, e.g. "
+                        "'nmap -p445 --script smb-vuln-ms17-010 10.10.10.5'", "required": True}},
+    build=_build_shell,
+    apply=_apply_shell,
 ))
 
 

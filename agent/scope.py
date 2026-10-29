@@ -86,6 +86,8 @@ class Scope:
         tier = tier.lower()
         if tier == "exploit":
             return False  # never, regardless of autonomy
+        if tier == "shell":
+            return False  # ad-hoc commands ALWAYS go through the approval queue
         if tier not in AUTONOMY_ORDER:
             return False
         return AUTONOMY_ORDER[tier] <= AUTONOMY_ORDER[self.autonomy]

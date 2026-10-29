@@ -37,6 +37,29 @@ class SandboxError(Exception):
     pass
 
 
+def validate_argv(scope: Scope, argv: list[str]) -> None:
+    """The command safety gate, usable without a Sandbox instance.
+
+    Raises SandboxError or ScopeError unless `argv` is safe to run: a non-empty
+    command whose program is on the allowlist, with no shell metacharacters and
+    every IP it mentions in scope. The restricted-shell tool and the planner both
+    call this to pre-check a command before it is ever proposed or executed.
+    """
+    if not argv:
+        raise SandboxError("empty command")
+    binary = Path(argv[0]).name
+    if binary not in ALLOWED_BINARIES:
+        raise SandboxError(f"binary {binary!r} is not on the allowlist")
+    for arg in argv:
+        if any(c in _SHELL_META for c in arg):
+            raise SandboxError(f"argument {arg!r} contains shell metacharacters")
+    # Any IP that appears anywhere in the command must be in scope.
+    for arg in argv:
+        for ip in extract_ips(arg):
+            if not scope.contains(ip):
+                raise ScopeError(f"command targets {ip!r}, which is out of scope")
+
+
 class Sandbox:
     def __init__(self, scope: Scope, run_id: int):
         self.scope = scope
@@ -45,19 +68,7 @@ class Sandbox:
         self.run_dir.mkdir(parents=True, exist_ok=True)
 
     def _validate(self, argv: list[str]) -> None:
-        if not argv:
-            raise SandboxError("empty command")
-        binary = Path(argv[0]).name
-        if binary not in ALLOWED_BINARIES:
-            raise SandboxError(f"binary {binary!r} is not on the allowlist")
-        for arg in argv:
-            if any(c in _SHELL_META for c in arg):
-                raise SandboxError(f"argument {arg!r} contains shell metacharacters")
-        # Any IP that appears anywhere in the command must be in scope.
-        for arg in argv:
-            for ip in extract_ips(arg):
-                if not self.scope.contains(ip):
-                    raise ScopeError(f"command targets {ip!r}, which is out of scope")
+        validate_argv(self.scope, argv)
 
     def run(self, argv: list[str], action_id: int, timeout: int | None = None) -> dict:
         """Validate then execute `argv` inside the container. Returns status + artifact path."""
