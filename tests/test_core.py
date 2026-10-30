@@ -99,7 +99,7 @@ def test_sandbox_blocks_shell_metachars(tmp_path):
 
 def test_tool_builders():
     argv = TOOLS["nmap_scan"].build({"target": "10.10.10.5", "ports": "80,443"})
-    assert argv[0] == "nmap" and "10.10.10.5" in argv and "80,443" in argv
+    assert argv[0] == "recon-nmap" and "10.10.10.5" in argv and "80,443" in argv
     argv = TOOLS["searchsploit"].build({"query": "vsftpd 2.3.4"})
     assert argv == ["searchsploit", "--json", "vsftpd", "2.3.4"]
 

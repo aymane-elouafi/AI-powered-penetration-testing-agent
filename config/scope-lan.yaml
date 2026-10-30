@@ -1,0 +1,21 @@
+# Single authorized host on the operator's own WiFi LAN.
+engagement: "lan-host-10.249.216.96"
+authorized_by: "aymane"
+
+targets:
+  - 10.249.216.96/32
+
+# No docker_network: the Kali container runs on the default bridge and its traffic
+# is NAT'd out through this host to the target. The container firewall still allows
+# only 10.249.216.96, and it stays inside the container's own net namespace.
+
+limits:
+  max_steps: 40
+  max_minutes: 25
+  max_parallel_tools: 2
+
+autonomy: "medium"          # standard enumeration auto; intrusive still needs approval
+
+research:
+  enabled: true
+  offline_only: true        # LM Studio is off; keep it offline (no web calls)

@@ -21,7 +21,7 @@ from .scope import Scope, ScopeError, extract_ips
 
 # Programs the agent is ever allowed to invoke. Anything else is refused here.
 ALLOWED_BINARIES = {
-    "nmap", "ffuf", "gobuster", "whatweb", "nikto",
+    "nmap", "recon-nmap", "ffuf", "gobuster", "whatweb", "nikto",
     "smbclient", "enum4linux-ng", "nbtscan", "rpcclient",
     "nxc", "netexec", "crackmapexec",
     "dig", "host", "nslookup", "snmpwalk", "onesixtyone",

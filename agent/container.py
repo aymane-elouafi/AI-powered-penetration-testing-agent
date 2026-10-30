@@ -46,6 +46,25 @@ def start(scope: Scope, vpn_ovpn: str | None = None, network: str | None = None)
     testing against containerised vulnerable apps.
     """
     stop()
+
+    # Host-network mode: for a target on one of THIS machine's own networks (a VM on
+    # vmnet/virbr, or the local LAN) the bridge+NAT path is unreliable, so share the
+    # host's network stack and reach the target directly. The container firewall is
+    # SKIPPED here on purpose — iptables in the host namespace would wreck the host's
+    # own networking — so scope is enforced solely at the command level by
+    # sandbox.validate_argv (binary allow-list + every IP must be in scope). Opt-in,
+    # for authorized targets on your own machine only.
+    if scope.raw.get("host_network"):
+        cmd = [
+            "docker", "run", "-d", "--name", config.KALI_CONTAINER,
+            "--network", "host", "--cap-add=NET_ADMIN",
+            "--entrypoint", "sleep", config.KALI_IMAGE, "infinity",
+        ]
+        proc = _run(cmd)
+        if proc.returncode != 0:
+            raise RuntimeError(f"failed to start container (host net): {proc.stderr.strip()}")
+        return
+
     targets = ",".join(str(n) for n in scope.targets)
     network = network or scope.raw.get("docker_network")
     cmd = [

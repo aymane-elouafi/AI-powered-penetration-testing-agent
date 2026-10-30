@@ -112,3 +112,7 @@ async function refreshFindings() {
 }
 
 $("#report").onclick = () => window.open(`/api/runs/${token}/report`, "_blank");
+
+// Pressing Enter in the target or scope box starts the run (same as clicking Start).
+["target", "scope"].forEach((id) =>
+  $("#" + id).addEventListener("keydown", (e) => { if (e.key === "Enter") $("#start").click(); }));

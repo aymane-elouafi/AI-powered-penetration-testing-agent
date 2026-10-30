@@ -20,6 +20,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # searchsploit's DB ships with exploitdb; refresh is manual/offline to stay deterministic.
 COPY firewall.sh /usr/local/bin/firewall.sh
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/firewall.sh /usr/local/bin/entrypoint.sh
+COPY recon-nmap.sh /usr/local/bin/recon-nmap
+RUN chmod +x /usr/local/bin/firewall.sh /usr/local/bin/entrypoint.sh /usr/local/bin/recon-nmap
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

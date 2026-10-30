@@ -240,20 +240,11 @@ _reg(Tool(
         # host fast instead of burning the full --host-timeout on it. See planner section 1b.
         "assume_up": {"type": "bool", "desc": "keep -Pn / treat host as up", "required": False},
     },
-    build=lambda a: [
-        "nmap", *(["-Pn"] if a.get("assume_up", True) else []),
-        # --max-retries 1: don't retransmit probes many times.
-        # --host-timeout: operator-named /32 targets (assume_up) get the full budget;
-        # ping-sweep-discovered hosts get a tighter cap, since those are where a stale
-        # bridge/ARP "phantom" shows up and would otherwise burn the whole timeout on
-        # filtered ports. A responsive host finishes in a few seconds either way.
-        "-sV", "-sC", "-T4", "--max-retries", "1",
-        "--host-timeout", "120s" if a.get("assume_up", True) else "40s", "-oX", "-",
-        *(["-p-"] if a.get("ports") == "all"
-          else [] if a.get("ports", "top1000") == "top1000"
-          else ["-p", str(a["ports"])]),
-        a["target"],
-    ],
+    # Two-phase scan (see kali/recon-nmap.sh): find open ports fast, then -sV -sC only
+    # on those. A single -sV -sC sweep across top-1000 can exceed nmap's --host-timeout
+    # on a service-rich host, and nmap then discards ALL of that host's results; the
+    # split avoids that and is faster. The wrapper also bounds a filtered/phantom host.
+    build=lambda a: ["recon-nmap", a["target"], str(a.get("ports", "top1000"))],
     apply=_apply_nmap,
 ))
 

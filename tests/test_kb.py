@@ -163,14 +163,13 @@ def test_outcome_feedback_verifies_entry(tmp_path):
     assert store.knowledge_for("http") == []   # demoted entries are filtered out
 
 
-def test_phantom_host_drops_pn_for_discovered(tmp_path):
-    # Explicit /32 keeps -Pn; a sweep-discovered host drops it so nmap can skip a
-    # dead/phantom host fast instead of burning the whole --host-timeout.
-    explicit = TOOLS["nmap_scan"].build({"target": "10.10.10.5", "assume_up": True})
-    assert "-Pn" in explicit
-    discovered = TOOLS["nmap_scan"].build({"target": "10.10.10.9", "assume_up": False})
-    assert "-Pn" not in discovered
-    assert TOOLS["nmap_scan"].build({"target": "10.10.10.5"}).count("-Pn") == 1  # default keeps -Pn
+def test_nmap_scan_uses_two_phase_wrapper(tmp_path):
+    # nmap_scan now runs the two-phase wrapper (fast port-find, then -sV -sC on open
+    # ports). The wrapper (kali/recon-nmap.sh) bounds a dead/phantom host itself, so the
+    # agent's argv is just the wrapper + target + port spec.
+    argv = TOOLS["nmap_scan"].build({"target": "10.10.10.5"})
+    assert argv[0] == "recon-nmap" and argv[1] == "10.10.10.5" and argv[2] == "top1000"
+    assert TOOLS["nmap_scan"].build({"target": "10.10.10.5", "ports": "all"})[2] == "all"
 
 
 # ---- tiny pytest-free runner (mirrors tests/test_core.py) ----

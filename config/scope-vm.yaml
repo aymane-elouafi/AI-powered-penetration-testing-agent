@@ -1,22 +1,20 @@
-# Test target: a VM running on this laptop.
-# >>> Replace the IP in `targets:` below with YOUR VM's actual IP, then
-#     enter  config/scope-vm.yaml  in the web UI and click Start run.
+# Test target: a VM on this laptop. Uses host-network mode so the container
+# reaches VMs on your vmnet/virbr/LAN networks directly (see agent/container.py).
+# Type a different IP in the UI's Target box to override `targets` below.
 engagement: "laptop-vm-test"
 authorized_by: "aymane"
 
 targets:
-  - 192.168.56.100/32        # <<< CHANGE THIS to your VM's IP (e.g. 172.16.x.y or 192.168.56.y)
+  - 172.16.148.153/32        # Metasploitable VM (change in the UI, or here)
 
-# No docker_network: the Kali container runs on the default bridge and is NAT'd out
-# through this host to the VM. The host already routes to every VMware/VirtualBox
-# host-only subnet, so a host-only or bridged VM is reachable; a pure-NAT VM is not.
+host_network: true           # reach host-local VMs directly; scope enforced at command level
 
 limits:
   max_steps: 40
   max_minutes: 25
 
-autonomy: "medium"           # standard enumeration auto; intrusive still needs approval
+autonomy: "medium"
 
 research:
   enabled: true
-  offline_only: true         # LM Studio is off; keep it offline
+  offline_only: true
