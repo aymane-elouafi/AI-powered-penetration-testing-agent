@@ -7,6 +7,7 @@ threading.Event until the operator clicks approve/deny in the UI.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import queue
 import threading
@@ -59,9 +60,10 @@ SESSIONS: dict[str, RunSession] = {}   # keyed by a session token (one active ru
 
 class StartReq(BaseModel):
     scope_path: str = "config/scope.yaml"
+    targets: str = ""   # optional IP/CIDR(s) typed in the UI; override the scope file's targets
 
 
-def _run_engine(token: str, scope_path: str) -> None:
+def _run_engine(token: str, scope_path: str, targets: str = "") -> None:
     sess = SESSIONS[token]
     try:
         scope = Scope.load(scope_path)
@@ -69,6 +71,21 @@ def _run_engine(token: str, scope_path: str) -> None:
         sess.emit("error", {"msg": f"scope: {e}"})
         sess.emit("run_end", {"run_id": None, "report": None})
         return
+
+    # A target typed in the UI overrides the scope file's targets (and its excludes),
+    # so you don't have to edit YAML to point the agent at a new host.
+    if targets.strip():
+        try:
+            nets = [ipaddress.ip_network(t, strict=False)
+                    for t in targets.replace(",", " ").split()]
+            if not nets:
+                raise ValueError("no valid IP/CIDR given")
+            scope.targets = nets
+            scope.exclude = []
+        except Exception as e:
+            sess.emit("error", {"msg": f"target: {e}"})
+            sess.emit("run_end", {"run_id": None, "report": None})
+            return
 
     llm = LLM()
     llm = llm if llm.available() else None
@@ -108,7 +125,7 @@ def _jsonable(action: dict) -> dict:
 def start_run(req: StartReq):
     token = str(int(time.time() * 1000))
     SESSIONS[token] = RunSession(token)
-    threading.Thread(target=_run_engine, args=(token, req.scope_path), daemon=True).start()
+    threading.Thread(target=_run_engine, args=(token, req.scope_path, req.targets), daemon=True).start()
     return {"token": token}
 
 

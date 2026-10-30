@@ -10,7 +10,9 @@
 <header>
   <h1>recon&#8209;agent <span class="sub">authorized recon &amp; footprinting</span></h1>
   <div class="controls">
-    <input id="scope" value="config/scope.yaml" spellcheck="false" aria-label="scope file path">
+    <input id="target" placeholder="Target IP — e.g. 172.16.78.130" spellcheck="false" aria-label="target IP">
+    <input id="scope" value="config/scope-vm.yaml" spellcheck="false" aria-label="scope file"
+           title="base config (authorization, autonomy, limits); the Target box overrides its targets">
     <button id="start">Start run</button>
     <span id="status" class="status idle">idle</span>
   </div>

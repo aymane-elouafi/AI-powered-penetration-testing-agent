@@ -24,9 +24,10 @@ $("#start").onclick = async () => {
   $("#report").disabled = true;
   setStatus("running");
   const scope_path = $("#scope").value.trim();
+  const targets = $("#target").value.trim();
   const r = await fetch("/api/runs", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ scope_path }),
+    body: JSON.stringify({ scope_path, targets }),
   });
   token = (await r.json()).token;
   listen();
