@@ -1,6 +1,5 @@
-# Test target: a VM on this laptop. Uses host-network mode so the container
-# reaches VMs on your vmnet/virbr/LAN networks directly (see agent/container.py).
-# Type a different IP in the UI's Target box to override `targets` below.
+# Test target: a VM on this laptop. Host-network mode reaches VMs on your
+# vmnet/virbr/LAN directly. Type a different IP in the UI's Target box to override.
 engagement: "laptop-vm-test"
 authorized_by: "aymane"
 
@@ -10,11 +9,11 @@ targets:
 host_network: true           # reach host-local VMs directly; scope enforced at command level
 
 limits:
-  max_steps: 40
-  max_minutes: 25
+  max_steps: 60
+  max_minutes: 40
 
-autonomy: "medium"
+autonomy: "medium"           # enumeration auto; exploits ALWAYS ask (approval button)
 
 research:
   enabled: true
-  offline_only: true
+  offline_only: false        # let the brain research enumeration techniques online

@@ -74,13 +74,15 @@ function handle(ev) {
 function addApproval(d) {
   if (approvalsEl.querySelector(".empty")) approvalsEl.innerHTML = "";
   const card = document.createElement("div");
-  card.className = "card pending";
+  const danger = d.tier === "exploit";
+  card.className = "card pending" + (danger ? " danger" : "");
   card.id = `appr-${d.step}`;
   card.innerHTML =
-    `<div>Step #${d.step} · tier <b>${esc(d.tier)}</b> · ${esc(d.target)}</div>`
+    (danger ? `<div class="warn-tag">⚠ EXPLOIT — will attempt code execution</div>` : "")
+    + `<div>Step #${d.step} · tier <b>${esc(d.tier)}</b> · ${esc(d.target)}</div>`
     + `<div class="cmd">${esc(d.tool)} ${esc(JSON.stringify(d.args))}</div>`
     + `<div class="why">${esc(d.rationale)}</div>`
-    + `<div class="row"><button data-ok="1">Approve</button>`
+    + `<div class="row"><button data-ok="1">${danger ? "Approve exploit" : "Approve"}</button>`
     + `<button class="deny" data-ok="0">Deny</button></div>`;
   card.querySelectorAll("button").forEach((b) => {
     b.onclick = async () => {

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ipaddress
 
+from .exploits import match_exploit
 from .sandbox import ALLOWED_BINARIES, SandboxError, validate_argv
 from .scope import ScopeError, extract_ips
 from .tools.registry import TOOLS, catalogue_text
@@ -23,19 +24,27 @@ WEB_PORTS = {80, 443, 591, 3000, 5000, 8000, 8008, 8080, 8081, 8443, 8888, 9000,
 TLS_PORTS = {443, 8443}
 SMB_PORTS = {139, 445}
 DNS_PORTS = {53}
+FTP_PORTS = {21}
 
 
 def enum_plan(svc: dict) -> list[tuple[str, dict]]:
-    """The enumeration tools to run for a service, keyed off port and nmap's name."""
+    """The enumeration tools to run for a service — deep footprinting: several tools per
+    service, keyed off port and nmap's name. More tools come from the knowledge base /
+    web research on top of these (see Planner._kb_tools)."""
     name = (svc.get("name") or "").lower()
     port = svc.get("port")
     if port in WEB_PORTS or "http" in name or "ssl" in name:
         tls = port in TLS_PORTS or "https" in name or "ssl" in name
-        return [("http_fingerprint", {"tls": tls}), ("http_dirs", {"tls": tls})]
+        return [("http_fingerprint", {"tls": tls}), ("http_dirs", {"tls": tls}),
+                ("nmap_nse", {"scripts": "http-enum,http-headers,http-title,http-methods"}),
+                ("nikto", {"tls": tls})]
     if port in SMB_PORTS or name in ("microsoft-ds", "netbios-ssn", "smb"):
-        return [("smb_enum", {})]
+        return [("smb_enum", {}), ("smb_shares", {}),
+                ("nmap_nse", {"scripts": "smb-os-discovery,smb-enum-shares,smb-enum-users,smb-vuln-*"})]
     if port in DNS_PORTS or name == "domain":
-        return [("dns_axfr", {})]
+        return [("dns_axfr", {}), ("nmap_nse", {"scripts": "dns-nsid,dns-recursion"})]
+    if port in FTP_PORTS or name == "ftp":
+        return [("nmap_nse", {"scripts": "ftp-anon,ftp-syst"})]
     return []
 
 def single_hosts(scope) -> list[str]:
@@ -129,6 +138,24 @@ class Planner:
                 if verstr and not self._seen(f"sploit:{verstr.lower()}"):
                     return self._mk("searchsploit", {"query": verstr},
                                     f"Check Exploit-DB for {verstr}.")
+
+        # 3b. Validate a KNOWN exploit where a service fingerprint matches our curated map.
+        #     This is tier 'exploit' -> it goes through the operator's approval button
+        #     (scope.auto_allowed('exploit') is always False) and only hits in-scope hosts.
+        for host in state["hosts"]:
+            if not self.scope.contains(host["ip"]):
+                continue
+            for svc in host["services"]:
+                e = match_exploit(svc["product"], svc["version"], svc["port"])
+                if e and not self._seen(f"exploit:{svc['id']}:{e['module']}"):
+                    action = self._mk(
+                        "msf_exploit",
+                        {"target": host["ip"], "module": e["module"],
+                         "payload": e.get("payload", ""), "lport": e["lport"]},
+                        f"Validate {e['name']} ({e['cve']}) on {host['ip']}:{svc['port']} "
+                        f"— success gives {e['gives']}.",
+                    )
+                    return action
 
         # 4. Mark services enumerated (so we don't loop) once their enum tools have run.
         self._mark_enumerated(state)

@@ -213,6 +213,57 @@ def _apply_shell(output: str, ctx: ToolContext) -> list[dict]:
     }]
 
 
+# A shell/session opened and ran our proof commands → code execution confirmed.
+_RCE_PROOF = re.compile(r"uid=\d+|Linux \S+ \d|Microsoft Windows \[", re.I)
+_MSF_SESSION = re.compile(r"session (\d+) opened|Command shell session|Meterpreter session", re.I)
+
+
+def _apply_msf(output: str, ctx: ToolContext) -> list[dict]:
+    confirmed = bool(_RCE_PROOF.search(output))
+    session = bool(_MSF_SESSION.search(output))
+    # Pull the proof lines (id / uname output) for the report.
+    proof = [ln.strip() for ln in output.splitlines()
+             if _RCE_PROOF.search(ln) or ln.strip().startswith("uid=")][:6]
+    if confirmed or session:
+        return [{
+            "host_id": ctx.host_id, "service_id": ctx.service_id, "kind": "exploit-confirmed",
+            "title": "EXPLOIT CONFIRMED — code execution achieved" if confirmed
+                     else "Exploit opened a session (verify manually)",
+            "detail": ("Proof of code execution:\n" + "\n".join(proof)) if proof
+                      else "A session/shell was opened by the exploit module.",
+            "severity": "critical", "confidence": "confirmed" if confirmed else "likely",
+        }]
+    return [{
+        "host_id": ctx.host_id, "service_id": ctx.service_id, "kind": "exploit-attempt",
+        "title": "Exploit attempted — no session (target may be patched/not vulnerable)",
+        "detail": "\n".join(output.splitlines()[-15:])[:1200], "severity": "info",
+    }]
+
+
+def _apply_nikto(output: str, ctx: ToolContext) -> list[dict]:
+    hits = [ln.strip().lstrip("+ ").strip() for ln in output.splitlines()
+            if ln.strip().startswith("+") and "Target" not in ln and "Start Time" not in ln]
+    hits = [h for h in hits if h][:40]
+    if not hits:
+        return []
+    return [{
+        "host_id": ctx.host_id, "service_id": ctx.service_id, "kind": "web-vuln",
+        "title": f"Nikto flagged {len(hits)} web issue(s)",
+        "detail": "\n".join(hits)[:1500], "severity": "low",
+    }]
+
+
+def _apply_smb_shares(output: str, ctx: ToolContext) -> list[dict]:
+    shares = re.findall(r"^\s*([A-Za-z0-9$._-]+)\s+Disk", output, re.M)
+    if not shares:
+        return []
+    return [{
+        "host_id": ctx.host_id, "service_id": ctx.service_id, "kind": "smb-share",
+        "title": f"SMB shares (anonymous): {', '.join(sorted(set(shares))[:20])}",
+        "detail": output[:1200], "severity": "low", "confidence": "likely",
+    }]
+
+
 TOOLS: dict[str, Tool] = {}
 
 
@@ -319,6 +370,60 @@ _reg(Tool(
                         "'nmap -p445 --script smb-vuln-ms17-010 10.10.10.5'", "required": True}},
     build=_build_shell,
     apply=_apply_shell,
+))
+
+_reg(Tool(
+    name="nmap_nse", tier="low",
+    description="Run targeted nmap NSE scripts against a port (e.g. vuln detection, "
+                "ftp-anon, smb-vuln*, http-enum) for deeper footprinting.",
+    params={
+        "target": {"type": "ip", "desc": "host IP", "required": True},
+        "port": {"type": "int", "desc": "port", "required": True},
+        "scripts": {"type": "str", "desc": "NSE script spec, e.g. 'smb-vuln*,smb-os-discovery'",
+                    "required": True},
+    },
+    build=lambda a: ["nmap", "-Pn", "-sV", "--script", a["scripts"],
+                     "-p", str(a["port"]), "-oX", "-", a["target"]],
+    apply=_apply_nmap,
+))
+
+_reg(Tool(
+    name="nikto", tier="medium",
+    description="Nikto web vulnerability scan — outdated software, dangerous files, "
+                "misconfigurations on an HTTP(S) service.",
+    params={
+        "target": {"type": "ip", "desc": "host IP", "required": True},
+        "port": {"type": "int", "desc": "web port", "required": True},
+        "tls": {"type": "bool", "desc": "true for https", "required": False},
+    },
+    build=lambda a: ["nikto", "-host",
+                     f"{'https' if a.get('tls') else 'http'}://{a['target']}:{a['port']}",
+                     "-nointeractive", "-maxtime", "120s", "-Tuning", "x6"],
+    apply=_apply_nikto,
+))
+
+_reg(Tool(
+    name="smb_shares", tier="low",
+    description="List SMB shares offered to an anonymous (null) session.",
+    params={"target": {"type": "ip", "desc": "host IP", "required": True}},
+    build=lambda a: ["smbclient", "-N", "-L", f"//{a['target']}/"],
+    apply=_apply_smb_shares,
+))
+
+_reg(Tool(
+    name="msf_exploit", tier="exploit",
+    description="Validate a known vulnerability by running its Metasploit module against the "
+                "target and proving code execution (runs id/uname on any session). ALWAYS "
+                "needs operator approval; only for authorized lab targets.",
+    params={
+        "target": {"type": "ip", "desc": "host IP", "required": True},
+        "module": {"type": "str", "desc": "Metasploit module path", "required": True},
+        "payload": {"type": "str", "desc": "payload (bind preferred)", "required": False},
+        "lport": {"type": "int", "desc": "bind/callback port", "required": False},
+    },
+    build=lambda a: ["msf-run", a["target"], a["module"],
+                     a.get("payload", ""), str(a.get("lport", 4444))],
+    apply=_apply_msf,
 ))
 
 

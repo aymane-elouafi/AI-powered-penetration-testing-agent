@@ -68,10 +68,10 @@ asking; exploitation is never auto), and `limits`.
 
 | Tier | Tools | Runs |
 |------|-------|------|
-| low | nmap, host_discovery, whatweb, smb_enum, dns_axfr, searchsploit | auto at autonomy ≥ low |
-| medium | ffuf directory brute-force | auto at autonomy ≥ medium, else asks |
+| low | nmap, host_discovery, whatweb, smb_enum, smb_shares, nmap_nse, dns_axfr, searchsploit | auto at autonomy ≥ low |
+| medium | ffuf directory brute-force, nikto | auto at autonomy ≥ medium, else asks |
 | shell | `run_command` (ad-hoc command, allowed binary) | **always** asks — never auto |
-| exploit | — | never automated |
+| exploit | `msf_exploit` (validate a known vuln with Metasploit, confirm RCE) | **always** asks (approval button) — never auto |
 
 ## Knowledge base + web research (the "brain")
 
@@ -90,8 +90,25 @@ to disable all web access (and for reproducible benchmarks).
 a case the typed tools don't cover — a specific NSE script, an `smbclient` action,
 curling a discovered path. It goes through the exact same gate as everything else
 (binary on the allow-list, every IP in scope, no shell metacharacters — commands run
-argv-style, never through a shell) and it **always** requires operator approval,
-regardless of autonomy. It still cannot run exploits.
+argv-style, never through a shell) and it **always** requires operator approval.
+
+## Deep footprinting + exploit validation
+
+Each service is enumerated with **several** tools, not one (e.g. a web port runs
+whatweb + directory brute-force + NSE `http-*` scripts + nikto; SMB runs enum4linux-ng
++ anonymous share listing + `smb-vuln-*`), and the knowledge base / web research can add
+more. Where a service fingerprint matches a **curated** vulnerability
+(`agent/exploits.py`, e.g. vsftpd 2.3.4, Samba 3.0.20 usermap_script, distccd,
+UnrealIRCd), the agent can **validate** it: it runs the matching Metasploit module via
+`kali/msf-run.sh` and proves code execution by running `id`/`uname` on any session it
+opens — a confirmed finding, not a guess.
+
+**This is for authorized labs only.** Exploit validation is tier `exploit`, which
+**never** runs automatically: every attempt waits in the approval queue (a red card in
+the web UI) until you approve it, and only ever targets an in-scope host. The scope
+firewall + command-level scope check still apply, so the exploit can only reach the
+authorized target. `host_network: true` in a scope lets the container reach a VM on your
+own machine's networks directly (firewall skipped there; scope still enforced in-tool).
 
 ## Layout
 
@@ -110,6 +127,8 @@ tests/        logic tests (no Docker/LLM/network): python tests/test_core.py (al
 - **v1** — rule-based flow, typed tools, container sandbox, CLI + web UI, Markdown report.
 - **v2** — persistent knowledge base + web research (`agent/research.py`).
 - **v3** — restricted shell (`run_command`) with the approval queue.
+- **v4** — styled HTML reports + history page; deep per-service footprinting; host-network
+  mode for local VMs; Metasploit exploit validation (`msf_exploit`, approval-gated).
 
 Planned: cross-run experience weighting, multi-host internal sweeps, benchmark scoring
 on retired HTB boxes.

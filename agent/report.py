@@ -24,8 +24,8 @@ def build_markdown(store, run_id: int) -> str:
     w(f"> Run #{run_id} · authorized by **{run['authorized_by']}** · "
       f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(run['started']))} · autonomy `{run['autonomy']}`")
     w("")
-    w("_Scope was enforced in-tool and at the container firewall. No exploitation was performed; "
-      "exploit references below are leads for manual, authorized follow-up._")
+    w("_Scope was enforced in-tool and at the container firewall. Exploit validation, where shown, "
+      "ran only against in-scope targets after operator approval. Authorized testing only._")
     w("")
 
     findings = sorted(state["findings"], key=lambda f: SEV_ORDER.get(f["severity"], 9))
@@ -156,8 +156,9 @@ def build_html(store, run_id: int) -> str:
              f"<div class=meta>Run #{run_id} · authorized by <b>{_esc(run['authorized_by'])}</b> · "
              f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(run['started']))} · "
              f"autonomy <code>{_esc(run['autonomy'])}</code> · status {_esc(run['status'])}</div></header>")
-    p.append("<div class=note>Scope was enforced in-tool and at the container firewall. No exploitation "
-             "was performed; exploit references are leads for manual, authorized follow-up.</div>")
+    p.append("<div class=note>Scope was enforced in-tool and at the container firewall. Exploit "
+             "validation, where shown, ran only against in-scope targets after operator approval. "
+             "Authorized testing only.</div>")
 
     p.append("<div class=tiles>"
              f"<div class=tile><div class=n>{len(state['hosts'])}</div><div class=l>Hosts</div></div>"

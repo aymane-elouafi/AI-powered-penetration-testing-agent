@@ -26,6 +26,7 @@ ALLOWED_BINARIES = {
     "nxc", "netexec", "crackmapexec",
     "dig", "host", "nslookup", "snmpwalk", "onesixtyone",
     "curl", "showmount", "ldapsearch", "searchsploit",
+    "msf-run",   # wrapper that runs ONE vetted Metasploit module (see kali/msf-run.sh)
 }
 
 # Characters that must never appear in an argument — they only matter to a shell,

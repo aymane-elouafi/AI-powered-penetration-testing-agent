@@ -72,3 +72,9 @@ h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: v
   border: 1px solid var(--border); border-radius: 6px; padding: 6px 12px;
 }
 #reports-link:hover { border-color: var(--accent); color: var(--accent); }
+
+.card.danger { border-color: var(--bad); background: rgba(248,81,73,.06); }
+.card.danger .warn-tag {
+  color: var(--bad); font-weight: 700; font-size: 12px; letter-spacing: .03em;
+  margin-bottom: 6px;
+}
