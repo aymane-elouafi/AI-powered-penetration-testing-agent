@@ -67,6 +67,25 @@ class RunSession:
 SESSIONS: dict[str, RunSession] = {}   # keyed by a session token (one active run per token here)
 
 
+def _mark_stale_runs_interrupted() -> None:
+    """A freshly started server has no live runs, so anything still marked 'running' in
+    the DB is a leftover whose engine thread was killed by the last restart/crash. Mark
+    those 'interrupted' so the reports list reflects reality (their findings are kept)."""
+    try:
+        store = Store()
+        store.db.execute(
+            "UPDATE runs SET status='interrupted', finished=COALESCE(finished, ?) WHERE status='running'",
+            (time.time(),),
+        )
+        store.db.commit()
+        store.close()
+    except Exception:
+        pass
+
+
+_mark_stale_runs_interrupted()
+
+
 class StartReq(BaseModel):
     scope_path: str = "config/scope.yaml"
     targets: str = ""   # optional IP/CIDR(s) typed in the UI; override the scope file's targets
