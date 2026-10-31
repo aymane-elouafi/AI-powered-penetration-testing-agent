@@ -38,13 +38,21 @@ def _print_event(kind: str, data: dict) -> None:
 
 def _console_approval(auto_yes: bool):
     def cb(action: dict) -> bool:
-        if auto_yes:
+        exploit = action.get("tier") == "exploit"
+        # --yes auto-approves routine gated steps, but NEVER exploits: running an
+        # exploit always needs an explicit human yes (same rule as the web UI).
+        if auto_yes and not exploit:
             print(f"   {C['y']}auto-approving (--yes){C['x']} {action['tool']} {action['args']}")
             return True
-        print(f"\n   {C['y']}APPROVAL NEEDED{C['x']}: {action['tool']} {action['args']}")
+        tag = f"{C['r']}EXPLOIT — code execution{C['x']}" if exploit else f"{C['y']}APPROVAL NEEDED{C['x']}"
+        print(f"\n   {tag}: {action['tool']} {action['args']}")
         print(f"   tier={action['tier']} target={action['target']}")
         print(f"   why: {action['rationale']}")
-        return input("   run this? [y/N] ").strip().lower() == "y"
+        try:
+            return input("   run this? [y/N] ").strip().lower() == "y"
+        except EOFError:          # non-interactive: default to NO
+            print("   (no TTY — denied)")
+            return False
     return cb
 
 
