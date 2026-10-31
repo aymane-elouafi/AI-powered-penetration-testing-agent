@@ -30,6 +30,7 @@ $("#start").onclick = async () => {
     body: JSON.stringify({ scope_path, targets }),
   });
   token = (await r.json()).token;
+  try { sessionStorage.setItem("reconToken", token); } catch (e) {}
   listen();
 };
 
@@ -59,6 +60,12 @@ function handle(ev) {
       log(`   <span class="bad">BLOCKED</span>: ${esc(d.reason)}`); break;
     case "approval_needed":
       addApproval(d); break;
+    case "approval_done": {
+      const c = document.getElementById(`appr-${d.step}`);
+      if (c) c.remove();
+      if (!approvalsEl.children.length) approvalsEl.innerHTML = '<p class="empty">Gated steps will appear here.</p>';
+      break;
+    }
     case "idle":
       log(`<span class="meta">${esc(d.msg)}</span>`); break;
     case "error":
@@ -118,3 +125,20 @@ $("#report").onclick = () => window.open(`/api/runs/${token}/report`, "_blank");
 // Pressing Enter in the target or scope box starts the run (same as clicking Start).
 ["target", "scope"].forEach((id) =>
   $("#" + id).addEventListener("keydown", (e) => { if (e.key === "Enter") $("#start").click(); }));
+
+// On page load: if a run from this tab is still on the server, reconnect to it and
+// replay the whole log — so navigating to Reports and back doesn't lose a running scan.
+(async function reconnect() {
+  let saved;
+  try { saved = sessionStorage.getItem("reconToken"); } catch (e) { return; }
+  if (!saved) return;
+  try {
+    const a = await (await fetch(`/api/runs/${saved}/alive`)).json();
+    if (!a.exists) { sessionStorage.removeItem("reconToken"); return; }
+    token = saved;
+    setStatus(a.done ? "done" : "running");
+    if (a.done) $("#report").disabled = false;
+    listen();            // replays every event, rebuilding the log, findings and approvals
+    refreshFindings();
+  } catch (e) { try { sessionStorage.removeItem("reconToken"); } catch (_) {} }
+})();

@@ -42,17 +42,26 @@ class Pending:
 
 class RunSession:
     def __init__(self, run_id_holder):
-        self.events: queue.Queue = queue.Queue()
+        # Full event log (not a consumable queue) so a client that navigates away and
+        # comes back can RECONNECT and replay the whole run — the scan itself runs in a
+        # server thread and never depended on the browser being connected.
+        self.history: list[dict] = []
+        self._new = threading.Event()
         self.pending: dict[int, Pending] = {}   # keyed by step
         self.run_id = None
         self.done = False
 
     def emit(self, kind: str, data: dict) -> None:
-        self.events.put({"kind": kind, "data": data, "t": time.time()})
+        self.history.append({"kind": kind, "data": data, "t": time.time()})
+        self._new.set()
         if kind == "run_start":
             self.run_id = data["run_id"]
         if kind == "run_end":
             self.done = True
+
+    def wait_new(self, timeout: float) -> None:
+        self._new.wait(timeout)
+        self._new.clear()
 
 
 SESSIONS: dict[str, RunSession] = {}   # keyed by a session token (one active run per token here)
@@ -136,17 +145,21 @@ def stream_events(token: str):
         raise HTTPException(404, "no such run")
 
     def gen():
+        # Replay the whole log from the start (so a reconnecting client rebuilds its
+        # view), then stream new events as they arrive. Works for the first connect and
+        # for every reconnect after navigating away.
+        i = 0
         while True:
-            try:
-                ev = sess.events.get(timeout=20)
-            except queue.Empty:
-                yield ": keepalive\n\n"
-                if sess.done:
-                    break
-                continue
-            yield f"data: {json.dumps(ev)}\n\n"
-            if ev["kind"] == "run_end":
-                break
+            while i < len(sess.history):
+                ev = sess.history[i]
+                i += 1
+                yield f"data: {json.dumps(ev)}\n\n"
+                if ev["kind"] == "run_end":
+                    return
+            if sess.done:
+                return
+            sess.wait_new(timeout=15)
+            yield ": keepalive\n\n"
 
     return StreamingResponse(gen(), media_type="text/event-stream")
 
@@ -163,7 +176,17 @@ def approve(token: str, step: int, d: Decision):
     p = sess.pending[step]
     p.approved = d.approved
     p.event.set()
+    sess.emit("approval_done", {"step": step, "approved": d.approved})  # so a replay removes the card
     return {"ok": True}
+
+
+@app.get("/api/runs/{token}/alive")
+def alive(token: str):
+    """Does this token's run still exist on the server? Used to reconnect the UI after
+    the page was navigated away and reloaded."""
+    sess = SESSIONS.get(token)
+    return {"exists": sess is not None, "done": bool(sess and sess.done),
+            "run_id": sess.run_id if sess else None}
 
 
 @app.get("/api/runs/{token}/state")

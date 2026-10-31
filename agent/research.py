@@ -32,14 +32,16 @@ from .scope import extract_ips
 
 # The ONLY tool names this module may suggest. Hardcoded on purpose: we never import
 # the tool registry, so untrusted page text can never name a tool outside this set.
+# Research may only suggest PER-SERVICE enumeration tools — never nmap_scan or
+# host_discovery, which re-do the full scan and waste minutes. (The planner already
+# scans and discovers deterministically.)
 ALLOWED_TOOLS = (
-    "nmap_scan",
-    "host_discovery",
     "http_fingerprint",
     "http_dirs",
     "smb_enum",
+    "smb_shares",
     "dns_axfr",
-    "searchsploit",
+    "nikto",
 )
 
 # Keyword → (technique label, tool). Each label comes from OUR vocabulary, not from
