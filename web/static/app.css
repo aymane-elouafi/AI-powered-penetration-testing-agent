@@ -66,3 +66,9 @@ h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: v
 .finding .t { font-weight: 600; }
 .finding .sev { font-family: var(--mono); font-size: 11px; color: var(--dim); }
 .report-row { text-align: right; }
+
+#reports-link {
+  color: var(--fg); text-decoration: none; font-size: 13px;
+  border: 1px solid var(--border); border-radius: 6px; padding: 6px 12px;
+}
+#reports-link:hover { border-color: var(--accent); color: var(--accent); }

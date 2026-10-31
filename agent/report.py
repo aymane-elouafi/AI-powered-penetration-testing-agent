@@ -89,4 +89,146 @@ def write_report(store, run_id: int) -> Path:
     md = build_markdown(store, run_id)
     path = config.REPORTS_DIR / f"run-{run_id}.md"
     path.write_text(md)
+    write_html(store, run_id)   # keep a styled HTML copy alongside the markdown
     return path
+
+
+# --------------------------------------------------------------------------
+# Styled HTML report
+# --------------------------------------------------------------------------
+
+import html as _html  # noqa: E402
+
+SEV_COLOR = {"critical": "#f85149", "high": "#f0883e", "medium": "#d29922",
+             "low": "#58a6ff", "info": "#8b949e"}
+
+_REPORT_CSS = """
+:root{--bg:#0d1117;--panel:#161b22;--border:#30363d;--fg:#e6edf3;--dim:#8b949e;--accent:#58a6ff;}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);
+font:15px/1.6 system-ui,-apple-system,Segoe UI,sans-serif;padding:0 0 60px}
+.wrap{max-width:900px;margin:0 auto;padding:0 20px}
+header{border-bottom:1px solid var(--border);padding:22px 0;margin-bottom:8px}
+h1{font-size:22px;margin:0 0 6px}h2{font-size:15px;text-transform:uppercase;letter-spacing:.06em;
+color:var(--dim);margin:28px 0 12px;border-bottom:1px solid var(--border);padding-bottom:6px}
+.meta{color:var(--dim);font-size:13px}.note{color:var(--dim);font-size:13px;font-style:italic;margin:10px 0}
+.tiles{display:flex;gap:12px;flex-wrap:wrap;margin:14px 0}
+.tile{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:14px 18px;min-width:120px}
+.tile .n{font-size:26px;font-weight:700}.tile .l{color:var(--dim);font-size:12px;text-transform:uppercase;letter-spacing:.05em}
+.finding{background:var(--panel);border:1px solid var(--border);border-left-width:4px;border-radius:8px;
+padding:12px 16px;margin:10px 0}
+.finding .t{font-weight:650;font-size:15px}.finding .s{font-size:12px;color:var(--dim);margin:2px 0 8px}
+.badge{display:inline-block;font-size:11px;font-weight:700;text-transform:uppercase;padding:2px 8px;
+border-radius:20px;color:#0d1117;margin-right:8px}
+pre{background:#0b0f14;border:1px solid var(--border);border-radius:6px;padding:10px 12px;overflow-x:auto;
+font:12.5px/1.5 ui-monospace,Menlo,Consolas,monospace;color:#c9d1d9;white-space:pre-wrap}
+table{border-collapse:collapse;width:100%;font-size:13.5px;margin:6px 0}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--border)}
+th{color:var(--dim);font-weight:600;text-transform:uppercase;font-size:11px;letter-spacing:.05em}
+td.mono,th+td{font-family:ui-monospace,Menlo,Consolas,monospace}
+a{color:var(--accent)}.refs a,.refs div{display:block;font-size:13px;margin:3px 0;color:var(--dim)}.refs a{color:var(--accent)}
+.back{display:inline-block;margin:16px 0;color:var(--accent);text-decoration:none}
+.empty{color:var(--dim);font-style:italic}
+"""
+
+
+def _esc(s) -> str:
+    return _html.escape(str(s or ""))
+
+
+def build_html(store, run_id: int) -> str:
+    run = store.db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
+    if not run:
+        return "<h1>No such run</h1>"
+    state = store.state_summary(run_id)
+    actions = list(reversed(store.recent_actions(run_id, 500)))
+    findings = sorted(state["findings"], key=lambda f: SEV_ORDER.get(f["severity"], 9))
+    notable = [f for f in findings if f["severity"] in ("critical", "high", "medium")]
+    n_hi = sum(1 for f in findings if f["severity"] in ("high", "critical"))
+    n_med = sum(1 for f in findings if f["severity"] == "medium")
+    n_svc = sum(len(h["services"]) for h in state["hosts"])
+
+    p = [f"<!doctype html><html lang=en><head><meta charset=utf-8>"
+         f"<meta name=viewport content='width=device-width,initial-scale=1'>"
+         f"<title>Report — {_esc(run['engagement'])} (run {run_id})</title>"
+         f"<style>{_REPORT_CSS}</style></head><body><div class=wrap>"]
+    p.append("<a class=back href='/reports'>← all reports</a>")
+    p.append(f"<header><h1>{_esc(run['engagement'])}</h1>"
+             f"<div class=meta>Run #{run_id} · authorized by <b>{_esc(run['authorized_by'])}</b> · "
+             f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(run['started']))} · "
+             f"autonomy <code>{_esc(run['autonomy'])}</code> · status {_esc(run['status'])}</div></header>")
+    p.append("<div class=note>Scope was enforced in-tool and at the container firewall. No exploitation "
+             "was performed; exploit references are leads for manual, authorized follow-up.</div>")
+
+    p.append("<div class=tiles>"
+             f"<div class=tile><div class=n>{len(state['hosts'])}</div><div class=l>Hosts</div></div>"
+             f"<div class=tile><div class=n>{n_svc}</div><div class=l>Services</div></div>"
+             f"<div class=tile><div class=n>{len(findings)}</div><div class=l>Findings</div></div>"
+             f"<div class=tile><div class=n style='color:{SEV_COLOR['high']}'>{n_hi}</div><div class=l>High/Crit</div></div>"
+             f"<div class=tile><div class=n style='color:{SEV_COLOR['medium']}'>{n_med}</div><div class=l>Medium</div></div>"
+             "</div>")
+
+    if notable:
+        p.append("<h2>Notable findings</h2>")
+        for f in notable:
+            col = SEV_COLOR.get(f["severity"], "#8b949e")
+            p.append(f"<div class=finding style='border-left-color:{col}'>"
+                     f"<div class=t><span class=badge style='background:{col}'>{_esc(f['severity'])}</span>"
+                     f"{_esc(f['title'])}</div>"
+                     f"<div class=s>confidence: {_esc(f['confidence'])}</div>")
+            if f["detail"]:
+                p.append(f"<pre>{_esc(f['detail'][:1500])}</pre>")
+            refs = json.loads(f["refs"] or "[]")
+            if refs:
+                p.append("<div class=refs>")
+                for r in refs:
+                    label = _esc(r.get("title") or r.get("id") or r.get("url"))
+                    url = str(r.get("url") or "")
+                    if url.startswith("http"):
+                        p.append(f"<a href='{_esc(url)}' target=_blank rel=noreferrer>{label}</a>")
+                    else:
+                        p.append(f"<div>{label}</div>")
+                p.append("</div>")
+            p.append("</div>")
+
+    p.append("<h2>Hosts &amp; services</h2>")
+    for h in state["hosts"]:
+        p.append(f"<h3 style='font-family:ui-monospace,monospace'>{_esc(h['ip'])}</h3>")
+        if not h["services"]:
+            p.append("<p class=empty>no open ports found</p>"); continue
+        p.append("<table><tr><th>Port</th><th>Service</th><th>Product</th><th>Version</th></tr>")
+        for s in h["services"]:
+            p.append(f"<tr><td class=mono>{s['port']}/{_esc(s['proto'])}</td><td>{_esc(s['name'])}</td>"
+                     f"<td>{_esc(s['product'])}</td><td>{_esc(s['version'])}</td></tr>")
+        p.append("</table>")
+
+    p.append("<h2>Activity log</h2><table><tr><th>#</th><th>Tool</th><th>Target</th>"
+             "<th>Decision</th><th>Status</th><th>Rationale</th></tr>")
+    for a in actions:
+        p.append(f"<tr><td>{a['step']}</td><td class=mono>{_esc(a['tool'])}</td><td class=mono>{_esc(a['target'])}</td>"
+                 f"<td>{_esc(a['decision'])}</td><td>{_esc(a['status'])}</td><td>{_esc((a['rationale'] or '')[:90])}</td></tr>")
+    p.append("</table></div></body></html>")
+    return "".join(p)
+
+
+def write_html(store, run_id: int) -> Path:
+    path = config.REPORTS_DIR / f"run-{run_id}.html"
+    path.write_text(build_html(store, run_id))
+    return path
+
+
+def runs_index(store) -> list[dict]:
+    """Summary of every run, newest first, for the reports history page."""
+    rows = store.db.execute("SELECT * FROM runs ORDER BY id DESC").fetchall()
+    out = []
+    for r in rows:
+        counts = store.db.execute(
+            "SELECT severity, COUNT(*) c FROM findings WHERE run_id=? GROUP BY severity", (r["id"],)
+        ).fetchall()
+        by = {c["severity"]: c["c"] for c in counts}
+        out.append({
+            "id": r["id"], "engagement": r["engagement"], "authorized_by": r["authorized_by"],
+            "started": r["started"], "status": r["status"],
+            "findings": sum(by.values()),
+            "high": by.get("high", 0) + by.get("critical", 0), "medium": by.get("medium", 0),
+        })
+    return out

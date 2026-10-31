@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from agent import config  # noqa: E402
 from agent.engine import Engine  # noqa: E402
 from agent.llm import LLM  # noqa: E402
-from agent.report import write_report  # noqa: E402
+from agent.report import write_report, build_html, runs_index  # noqa: E402
 from agent.scope import Scope  # noqa: E402
 from agent.store import Store  # noqa: E402
 
@@ -183,9 +183,30 @@ def run_report(token: str):
     if not sess or sess.run_id is None:
         raise HTTPException(404, "no report yet")
     store = Store()
-    path = write_report(store, sess.run_id)
+    html = build_html(store, sess.run_id)
     store.close()
-    return HTMLResponse(f"<pre>{path.read_text()}</pre>")
+    return HTMLResponse(html)
+
+
+@app.get("/report/{run_id}", response_class=HTMLResponse)
+def report_by_id(run_id: int):
+    store = Store()
+    html = build_html(store, run_id)
+    store.close()
+    return HTMLResponse(html)
+
+
+@app.get("/api/reports")
+def list_reports():
+    store = Store()
+    data = runs_index(store)
+    store.close()
+    return {"runs": data}
+
+
+@app.get("/reports", response_class=HTMLResponse)
+def reports_page():
+    return (HERE / "static" / "reports.html").read_text()
 
 
 @app.get("/", response_class=HTMLResponse)

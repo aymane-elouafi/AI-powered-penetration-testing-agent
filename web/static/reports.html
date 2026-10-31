@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>recon-agent — reports</title>
+<style>
+:root{--bg:#0d1117;--panel:#161b22;--border:#30363d;--fg:#e6edf3;--dim:#8b949e;--accent:#58a6ff;
+--high:#f0883e;--med:#d29922;}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);
+font:15px/1.6 system-ui,-apple-system,Segoe UI,sans-serif}
+.wrap{max-width:900px;margin:0 auto;padding:0 20px 60px}
+header{display:flex;align-items:center;gap:14px;padding:18px 0;border-bottom:1px solid var(--border);
+position:sticky;top:0;background:var(--bg)}
+h1{font-size:19px;margin:0}.sub{color:var(--dim);font-size:12px}
+a{color:var(--accent);text-decoration:none}.back{margin-left:auto;font-size:14px}
+table{border-collapse:collapse;width:100%;margin-top:14px;font-size:14px}
+th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--border)}
+th{color:var(--dim);font-weight:600;text-transform:uppercase;font-size:11px;letter-spacing:.05em}
+tr.row{cursor:pointer}tr.row:hover{background:var(--panel)}
+.mono{font-family:ui-monospace,Menlo,Consolas,monospace}
+.pill{display:inline-block;min-width:20px;text-align:center;font-size:12px;font-weight:700;
+padding:1px 7px;border-radius:20px;color:#0d1117}
+.hi{background:var(--high)}.md{background:var(--med)}.zero{color:var(--dim);font-weight:400}
+.empty{color:var(--dim);font-style:italic;margin:30px 0}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Reports <span class="sub">generated recon runs</span></h1>
+    <a class="back" href="/">← back to agent</a>
+  </header>
+  <table id="tbl"><thead><tr>
+    <th>#</th><th>Engagement</th><th>When</th><th>Status</th>
+    <th>Findings</th><th>High</th><th>Med</th>
+  </tr></thead><tbody id="rows"></tbody></table>
+  <p id="empty" class="empty" hidden>No reports yet — run a scan from the agent page.</p>
+</div>
+<script>
+const fmt = (t) => t ? new Date(t * 1000).toLocaleString() : "—";
+const esc = (s) => String(s ?? "").replace(/[&<>]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
+fetch("/api/reports").then(r => r.json()).then(({runs}) => {
+  if (!runs.length) { document.getElementById("empty").hidden = false; return; }
+  const rows = document.getElementById("rows");
+  for (const r of runs) {
+    const tr = document.createElement("tr");
+    tr.className = "row";
+    tr.onclick = () => location.href = `/report/${r.id}`;
+    const hi = r.high ? `<span class="pill hi">${r.high}</span>` : `<span class="zero">0</span>`;
+    const md = r.medium ? `<span class="pill md">${r.medium}</span>` : `<span class="zero">0</span>`;
+    tr.innerHTML = `<td class="mono">${r.id}</td><td>${esc(r.engagement)}</td>`
+      + `<td>${fmt(r.started)}</td><td>${esc(r.status)}</td>`
+      + `<td>${r.findings}</td><td>${hi}</td><td>${md}</td>`;
+    rows.appendChild(tr);
+  }
+});
+</script>
+</body>
+</html>
