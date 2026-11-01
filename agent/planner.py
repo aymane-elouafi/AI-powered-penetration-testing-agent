@@ -51,6 +51,13 @@ def enum_plan(svc: dict) -> list[tuple[str, dict]]:
     return []
 
 
+# Attack-tree promise weights — how much to prioritise each kind of action. A likely
+# shell outranks more recon, so the agent pursues the path to code execution first.
+_P_EXPLOIT = 1.0          # a service with a known/discovered exploit module (the goal)
+_P_EXPLOIT_SEARCH = 0.78  # a vuln-keyword service to search Metasploit for
+_P_ENUM = {"web": 0.6, "smb": 0.6, "dns": 0.5, "ftp": 0.5, "other": 0.35}
+_P_SPLOIT = 0.4
+
 _WORD = re.compile(r"[A-Za-z]{3,}")
 
 # Product keywords that have remote exploit modules in Metasploit — used to search MSF
@@ -115,6 +122,79 @@ class Planner:
         r = self.store.db.execute("SELECT ip FROM hosts WHERE id=?", (host_id,)).fetchone()
         return r["ip"] if r else None
 
+    def _seen_peek(self, sig: str) -> bool:
+        return sig in self._done   # check without marking (for frontier scoring)
+
+    # ---- attack-tree frontier: scored candidate actions for one service ----
+
+    def _service_frontier(self, host: dict, svc: dict, state: dict) -> list[tuple[float, object]]:
+        """Available actions for a service, each with a promise score. realize() generates
+        the action (or None if it turns out to be already done)."""
+        items: list[tuple[float, object]] = []
+
+        # Exploit path — the goal. Highest promise; pursued before finishing recon elsewhere.
+        if self.scope.raw.get("exploit", True) and svc["id"] not in self._exploit_decided:
+            if self._has_candidate(svc, state):
+                items.append((_P_EXPLOIT, lambda h=host, s=svc: self._exploit_decision(h, s, state)))
+            elif msf_keyword(svc) and not self._seen_peek(f"msfsearch:{msf_keyword(svc)}"):
+                items.append((_P_EXPLOIT_SEARCH, lambda h=host, s=svc: self._exploit_decision(h, s, state)))
+
+        # Enumeration — fill out the service while higher-value paths aren't available.
+        if not svc["enumerated"]:
+            items.append((self._enum_promise(svc), lambda h=host, s=svc: self._next_enum(h, s)))
+
+        # Public-exploit lookup for a clean product/version.
+        q = sploit_query(svc)
+        if q and not self._seen_peek(f"sploit:{q.lower()}"):
+            items.append((_P_SPLOIT, lambda qq=q: self._mk_sploit(qq)))
+
+        return items
+
+    def _has_candidate(self, svc: dict, state: dict) -> bool:
+        if match_exploit(svc["product"], svc["version"], svc["port"]):
+            return True
+        return any(f["kind"] == "exploit-candidate" and f["service_id"] == svc["id"]
+                   for f in state["findings"])
+
+    def _enum_promise(self, svc: dict) -> float:
+        name = (svc.get("name") or "").lower()
+        port = svc.get("port")
+        if port in WEB_PORTS or "http" in name:
+            return _P_ENUM["web"]
+        if port in SMB_PORTS or name in ("microsoft-ds", "netbios-ssn", "smb"):
+            return _P_ENUM["smb"]
+        if port in DNS_PORTS or name == "domain":
+            return _P_ENUM["dns"]
+        if port in FTP_PORTS or name == "ftp":
+            return _P_ENUM["ftp"]
+        return _P_ENUM["other"]
+
+    def _next_enum(self, host: dict, svc: dict) -> dict | None:
+        """The next not-yet-run enumeration tool for a service (rule-based + KB-learned)."""
+        for tool_name, extra, kid in self._enum_steps(svc):
+            if tool_name not in TOOLS:   # SAFETY: ignore any suggested tool we don't own
+                continue
+            sig = f"enum:{svc['id']}:{tool_name}"
+            if self._seen(sig):          # marks it seen so we don't loop
+                continue
+            args = self._enum_args(tool_name, host["ip"], svc, extra)
+            if args is None:             # can't fill a required param -> skip (already marked)
+                continue
+            kind = "web" if tool_name.startswith("http") else svc["name"]
+            tag = "KB-suggested: " if kid is not None else ""
+            action = self._mk(tool_name, args,
+                              f"{tag}Enumerate {kind} on {host['ip']}:{svc['port']}.",
+                              source="kb" if kid is not None else "rule")
+            if kid is not None:
+                action["knowledge_id"] = kid
+            return action
+        return None
+
+    def _mk_sploit(self, q: str) -> dict | None:
+        if self._seen(f"sploit:{q.lower()}"):
+            return None
+        return self._mk("searchsploit", {"query": q}, f"Check Exploit-DB for {q}.")
+
     def next_action(self) -> dict | None:
         """Return the next action dict, or None when there is nothing left to do."""
         state = self.store.state_summary(self.run_id)
@@ -145,50 +225,21 @@ class Planner:
                 return self._mk("nmap_scan", {"target": ip, "assume_up": ip in explicit},
                                 f"Scan {ip} for open ports and versions.")
 
-        # 2. Enumerate each open service: rule-based tools first, then any tools the
-        #    learned knowledge base (and web research, on a cache miss) suggests.
+        # 2-3. ATTACK-TREE FRONTIER. Instead of a fixed checklist, score every available
+        #      action by how promising it is (a likely shell >> more enumeration) and pursue
+        #      the best path first. A service with an exploit outranks deep-enumerating a
+        #      dead one; new evidence (a discovered module) re-prioritises automatically.
+        frontier: list[tuple[float, object]] = []
         for host in state["hosts"]:
             if not self.scope.contains(host["ip"]):
                 continue
             for svc in host["services"]:
-                if svc["enumerated"]:
-                    continue
-                for tool_name, extra, kid in self._enum_steps(svc):
-                    if tool_name not in TOOLS:   # SAFETY: ignore any suggested tool we don't own
-                        continue
-                    sig = f"enum:{svc['id']}:{tool_name}"
-                    if self._seen(sig):
-                        continue
-                    args = self._enum_args(tool_name, host["ip"], svc, extra)
-                    if args is None:             # can't fill a required param -> skip (already marked seen)
-                        continue
-                    kind = "web" if tool_name.startswith("http") else svc["name"]
-                    tag = "KB-suggested: " if kid is not None else ""
-                    action = self._mk(tool_name, args,
-                                      f"{tag}Enumerate {kind} on {host['ip']}:{svc['port']}.",
-                                      source="kb" if kid is not None else "rule")
-                    if kid is not None:
-                        action["knowledge_id"] = kid
-                    return action
-
-        # 3. Look up public exploits for every identified product (skips junk queries).
-        for host in state["hosts"]:
-            for svc in host["services"]:
-                q = sploit_query(svc)
-                if q and not self._seen(f"sploit:{q.lower()}"):
-                    return self._mk("searchsploit", {"query": q}, f"Check Exploit-DB for {q}.")
-
-        # 3b. Exploit stage: per service, gather candidate exploit modules, let the LLM
-        #     (if up) research and pick the best one, then propose it — approval-gated,
-        #     scope-locked. Falls back to the deterministic pick when the LLM is off.
-        if self.scope.raw.get("exploit", True):
-            for host in state["hosts"]:
-                if not self.scope.contains(host["ip"]):
-                    continue
-                for svc in host["services"]:
-                    action = self._exploit_decision(host, svc, state)
-                    if action:
-                        return action
+                frontier += self._service_frontier(host, svc, state)
+        frontier.sort(key=lambda it: -it[0])      # best-first
+        for _promise, realize in frontier:
+            action = realize()
+            if action is not None:                # realize() may return None if already done
+                return action
 
         # 4. Mark services enumerated (so we don't loop) once their enum tools have run.
         self._mark_enumerated(state)
