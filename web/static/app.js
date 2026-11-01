@@ -47,8 +47,9 @@ function handle(ev) {
     case "step": {
       const s = stepBlock(d.step);
       const gate = d.decision === "auto" ? "" : ` · <span class="gate">${esc(d.decision)}</span>`;
+      const tech = d.attck ? ` <span class="attck" title="${esc(d.attck[1])}">${esc(d.attck[0])}</span>` : "";
       s.head.innerHTML = `<span class="num">#${d.step}</span> <b>${esc(d.tool)}</b> `
-        + `<span class="arrow">→</span> <span class="tgt">${esc(d.target)}</span> `
+        + `<span class="arrow">→</span> <span class="tgt">${esc(d.target)}</span>${tech} `
         + `<span class="src">[${esc(d.source)}]</span>${gate} <span class="state running">running</span>`;
       s.why.textContent = d.rationale || "";
       autoscroll(); break;

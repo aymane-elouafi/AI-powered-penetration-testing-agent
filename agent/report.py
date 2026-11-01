@@ -6,7 +6,7 @@ import json
 import time
 from pathlib import Path
 
-from . import config
+from . import attack, config
 
 SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 SEV_BADGE = {"critical": "🟥", "high": "🟧", "medium": "🟨", "low": "🟦", "info": "⬜"}
@@ -128,6 +128,23 @@ td.mono,th+td{font-family:ui-monospace,Menlo,Consolas,monospace}
 a{color:var(--accent)}.refs a,.refs div{display:block;font-size:13px;margin:3px 0;color:var(--dim)}.refs a{color:var(--accent)}
 .back{display:inline-block;margin:16px 0;color:var(--accent);text-decoration:none}
 .empty{color:var(--dim);font-style:italic}
+.actstep{background:var(--panel);border:1px solid var(--border);border-radius:8px;margin:7px 0;padding:0 12px}
+.actstep summary{cursor:pointer;padding:10px 0;display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13.5px}
+.actstep summary::-webkit-details-marker{color:var(--dim)}
+.anum{color:var(--dim);font-family:ui-monospace,monospace}
+.atool{color:var(--accent);font-weight:600;font-family:ui-monospace,monospace}
+.adec{color:var(--dim);font-size:12px}
+.astate{margin-left:auto;font-size:12px}.astate.ok{color:#3fb950}.astate.warn{color:var(--med,#d29922)}.astate.bad{color:#f85149}
+.arat{color:var(--dim);font-size:12.5px;font-style:italic;margin:0 0 8px}
+.acmd{font-family:ui-monospace,monospace;font-size:12.5px;color:#cdd9e5;margin:2px 0 6px;word-break:break-all}
+.acmd .prompt{color:#3fb950;font-weight:700;margin-right:5px}
+.aout{background:#080b10;border:1px solid var(--border);border-radius:6px;padding:9px 11px;margin:0 0 12px;
+font:12px/1.5 ui-monospace,Menlo,Consolas,monospace;color:#9fb0c3;white-space:pre-wrap;word-break:break-word;
+max-height:360px;overflow:auto}
+.atech{font-family:ui-monospace,monospace;font-size:11px;color:#a371f7;border:1px solid #3a2d52;
+border-radius:4px;padding:1px 6px;cursor:help}
+.fix{margin-top:10px;padding:9px 12px;background:rgba(63,185,80,.07);border:1px solid rgba(63,185,80,.3);
+border-radius:6px;font-size:13px;color:#c9d7c9}.fix b{color:#3fb950}
 """
 
 
@@ -189,6 +206,9 @@ def build_html(store, run_id: int) -> str:
                     else:
                         p.append(f"<div>{label}</div>")
                 p.append("</div>")
+            fix = attack.remediation(f["kind"])
+            if fix:
+                p.append(f"<div class=fix><b>Remediation.</b> {_esc(fix)}</div>")
             p.append("</div>")
 
     p.append("<h2>Hosts &amp; services</h2>")
@@ -202,13 +222,38 @@ def build_html(store, run_id: int) -> str:
                      f"<td>{_esc(s['product'])}</td><td>{_esc(s['version'])}</td></tr>")
         p.append("</table>")
 
-    p.append("<h2>Activity log</h2><table><tr><th>#</th><th>Tool</th><th>Target</th>"
-             "<th>Decision</th><th>Status</th><th>Rationale</th></tr>")
+    p.append("<h2>Activity — commands &amp; output</h2>")
+    p.append("<p class=note>Every step the agent ran, with the exact command and its output. Click to expand.</p>")
     for a in actions:
-        p.append(f"<tr><td>{a['step']}</td><td class=mono>{_esc(a['tool'])}</td><td class=mono>{_esc(a['target'])}</td>"
-                 f"<td>{_esc(a['decision'])}</td><td>{_esc(a['status'])}</td><td>{_esc((a['rationale'] or '')[:90])}</td></tr>")
-    p.append("</table></div></body></html>")
+        cmd = a["command"] if "command" in a.keys() else ""
+        out = _read_artifact(a["artifact"]) if a["artifact"] else ""
+        st = _esc(a["status"] or "")
+        stcls = "ok" if a["status"] == "done" else "bad" if a["status"] in ("error", "blocked") else "warn"
+        tech = attack.technique(a["tool"])
+        techtag = f"<span class=atech title='{_esc(tech[1])}'>{tech[0]}</span>" if tech else ""
+        p.append(f"<details class=actstep><summary><span class=anum>#{a['step']}</span> "
+                 f"<span class=atool>{_esc(a['tool'])}</span> → {_esc(a['target'])} "
+                 f"{techtag} <span class=adec>{_esc(a['decision'])}</span> "
+                 f"<span class='astate {stcls}'>{st}</span></summary>")
+        if a["rationale"]:
+            p.append(f"<div class=arat>{_esc(a['rationale'])}</div>")
+        if cmd:
+            p.append(f"<div class=acmd><span class=prompt>$</span> {_esc(cmd)}</div>")
+        if out:
+            p.append(f"<pre class=aout>{_esc(out)}</pre>")
+        elif not cmd:
+            p.append("<div class=arat>(no command run)</div>")
+        p.append("</details>")
+    p.append("</div></body></html>")
     return "".join(p)
+
+
+def _read_artifact(path: str, cap: int = 8000) -> str:
+    try:
+        text = Path(path).read_text(errors="replace")
+    except Exception:
+        return ""
+    return text if len(text) <= cap else text[:cap] + f"\n… ({len(text) - cap} more bytes)"
 
 
 def write_html(store, run_id: int) -> Path:

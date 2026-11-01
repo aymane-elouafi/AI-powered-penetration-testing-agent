@@ -10,7 +10,7 @@ from __future__ import annotations
 import time
 from typing import Callable
 
-from . import container
+from . import attack, container
 from .llm import LLM
 from .planner import Planner
 from .report import write_report
@@ -81,7 +81,7 @@ class Engine:
         )
         self.on_event("step", {"step": step, "tool": tool, "target": action["target"],
                                "decision": decision, "rationale": action["rationale"],
-                               "source": action["source"]})
+                               "source": action["source"], "attck": attack.technique(tool)})
         if decision == "denied":
             self.store.finish_action(action_id, "error", summary="denied by operator")
             return

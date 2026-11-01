@@ -93,3 +93,5 @@ h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: v
 .finding.medium .dot { background: var(--warn); }
 .finding.low .dot { background: var(--accent); }
 .finding .sev { font-family: var(--mono); font-size: 11px; color: var(--dim); margin-top: 2px; }
+
+.attck { font-family: var(--mono); font-size: 10.5px; color: #a371f7; border: 1px solid #3a2d52; border-radius: 4px; padding: 0 5px; cursor: help; }
