@@ -24,7 +24,8 @@ COPY firewall.sh /usr/local/bin/firewall.sh
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY recon-nmap.sh /usr/local/bin/recon-nmap
 COPY msf-run.sh /usr/local/bin/msf-run
+COPY msf-search.sh /usr/local/bin/msf-search
 RUN chmod +x /usr/local/bin/firewall.sh /usr/local/bin/entrypoint.sh \
-             /usr/local/bin/recon-nmap /usr/local/bin/msf-run
+             /usr/local/bin/recon-nmap /usr/local/bin/msf-run /usr/local/bin/msf-search
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

@@ -240,6 +240,32 @@ def _apply_msf(output: str, ctx: ToolContext) -> list[dict]:
     }]
 
 
+# Metasploit `search` output row: "<n>  exploit/path  <date>  <rank>  <check>  <desc>"
+_MSF_MOD = re.compile(r"(exploit/[^\s]+)\s+\S*\s*(excellent|great|good|normal|average|low|manual)\b", re.I)
+_MSF_RANK = {"excellent": 0, "great": 1, "good": 2, "normal": 3, "average": 4, "low": 5, "manual": 6}
+
+
+def _apply_msf_search(output: str, ctx: ToolContext) -> list[dict]:
+    seen, mods = set(), []
+    for m in _MSF_MOD.finditer(output):
+        path, rank = m.group(1), m.group(2).lower()
+        if path not in seen:
+            seen.add(path)
+            mods.append((path, rank))
+    # Only surface genuinely usable modules (excellent/great/good), best first.
+    good = sorted((p for p in mods if _MSF_RANK.get(p[1], 9) <= 2), key=lambda p: _MSF_RANK[p[1]])
+    if not good:
+        return []
+    top = good[:5]
+    refs = [{"type": "msf", "id": p, "rank": r} for p, r in top]
+    return [{
+        "host_id": ctx.host_id, "service_id": ctx.service_id, "kind": "exploit-candidate",
+        "title": f"Metasploit exploit available: {good[0][0]} ({good[0][1]})",
+        "detail": "\n".join(f"{r:>9}  {p}" for p, r in top),
+        "severity": "high", "confidence": "unconfirmed", "refs": refs,
+    }]
+
+
 def _apply_nikto(output: str, ctx: ToolContext) -> list[dict]:
     hits = [ln.strip().lstrip("+ ").strip() for ln in output.splitlines()
             if ln.strip().startswith("+") and "Target" not in ln and "Start Time" not in ln]
