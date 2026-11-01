@@ -22,10 +22,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # searchsploit's DB ships with exploitdb; refresh is manual/offline to stay deterministic.
 COPY firewall.sh /usr/local/bin/firewall.sh
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+# nuclei (broad web/network vulnerability templates) in its own layer so the big
+# Metasploit layer above stays cached. Templates baked in so no runtime download.
+RUN apt-get update && apt-get install -y --no-install-recommends nuclei \
+    && rm -rf /var/lib/apt/lists/* \
+    && (nuclei -update-templates -silent 2>/dev/null || true)
+
 COPY recon-nmap.sh /usr/local/bin/recon-nmap
 COPY msf-run.sh /usr/local/bin/msf-run
 COPY msf-search.sh /usr/local/bin/msf-search
+COPY nuclei-scan.sh /usr/local/bin/nuclei-scan
 RUN chmod +x /usr/local/bin/firewall.sh /usr/local/bin/entrypoint.sh \
-             /usr/local/bin/recon-nmap /usr/local/bin/msf-run /usr/local/bin/msf-search
+             /usr/local/bin/recon-nmap /usr/local/bin/msf-run /usr/local/bin/msf-search \
+             /usr/local/bin/nuclei-scan
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

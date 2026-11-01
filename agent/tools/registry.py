@@ -303,6 +303,32 @@ def _apply_msf_search(output: str, ctx: ToolContext) -> list[dict]:
     }]
 
 
+# nuclei -silent line: "[template-id] [protocol] [severity] url [extra]"
+_NUCLEI = re.compile(r"\[([^\]]+)\]\s+\[[^\]]+\]\s+\[(critical|high|medium|low|info|unknown)\]\s+(\S+)", re.I)
+_NUCLEI_SEV = {"critical": "critical", "high": "high", "medium": "medium", "low": "low",
+               "info": "info", "unknown": "info"}
+
+
+def _apply_nuclei(output: str, ctx: ToolContext) -> list[dict]:
+    hits = []
+    worst = "info"
+    order = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+    for m in _NUCLEI.finditer(output):
+        tid, sev, url = m.group(1), m.group(2).lower(), m.group(3)
+        hits.append((tid, sev, url))
+        if order.get(sev, 4) < order.get(worst, 4):
+            worst = sev
+    if not hits:
+        return []
+    lines = [f"[{sev}] {tid}  {url}" for tid, sev, url in hits[:60]]
+    return [{
+        "host_id": ctx.host_id, "service_id": ctx.service_id, "kind": "web-vuln",
+        "title": f"nuclei flagged {len(hits)} issue(s) (worst: {worst})",
+        "detail": "\n".join(lines), "severity": _NUCLEI_SEV.get(worst, "low"),
+        "confidence": "likely",
+    }]
+
+
 def _apply_nikto(output: str, ctx: ToolContext) -> list[dict]:
     hits = [ln.strip().lstrip("+ ").strip() for ln in output.splitlines()
             if ln.strip().startswith("+") and "Target" not in ln and "Start Time" not in ln]
@@ -463,6 +489,20 @@ _reg(Tool(
                      f"{'https' if a.get('tls') else 'http'}://{a['target']}:{a['port']}",
                      "-nointeractive", "-maxtime", "120s", "-Tuning", "x6"],
     apply=_apply_nikto,
+))
+
+_reg(Tool(
+    name="nuclei_scan", tier="medium",
+    description="Run nuclei's vulnerability templates against a web service — known CVEs, "
+                "exposed panels/files, misconfigurations, default credentials.",
+    params={
+        "target": {"type": "ip", "desc": "host IP", "required": True},
+        "port": {"type": "int", "desc": "web port", "required": True},
+        "tls": {"type": "bool", "desc": "true for https", "required": False},
+    },
+    build=lambda a: ["nuclei-scan",
+                     f"{'https' if a.get('tls') else 'http'}://{a['target']}:{a['port']}"],
+    apply=_apply_nuclei,
 ))
 
 _reg(Tool(

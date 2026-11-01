@@ -40,7 +40,7 @@ def enum_plan(svc: dict) -> list[tuple[str, dict]]:
         tls = port in TLS_PORTS or "https" in name or "ssl" in name
         return [("http_fingerprint", {"tls": tls}), ("http_dirs", {"tls": tls}),
                 ("nmap_nse", {"scripts": "http-enum,http-headers,http-title,http-methods"}),
-                ("nikto", {"tls": tls})]
+                ("nikto", {"tls": tls}), ("nuclei_scan", {"tls": tls})]
     if port in SMB_PORTS or name in ("microsoft-ds", "netbios-ssn", "smb"):
         return [("smb_enum", {}), ("smb_shares", {}),
                 ("nmap_nse", {"scripts": "smb-os-discovery,smb-enum-shares,smb-enum-users,smb-vuln-*"})]

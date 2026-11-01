@@ -14,6 +14,7 @@ TOOL_ATTCK: dict[str, tuple[str, str]] = {
     "http_fingerprint": ("T1592.002", "Gather Victim Host Information: Software"),
     "http_dirs": ("T1595.003", "Active Scanning: Wordlist Scanning"),
     "nikto": ("T1595.002", "Active Scanning: Vulnerability Scanning"),
+    "nuclei_scan": ("T1595.002", "Active Scanning: Vulnerability Scanning"),
     "smb_enum": ("T1135", "Network Share Discovery"),
     "smb_shares": ("T1135", "Network Share Discovery"),
     "dns_axfr": ("T1590.002", "Gather Victim Network Information: DNS"),
