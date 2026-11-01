@@ -155,6 +155,7 @@ function addApproval(d) {
 }
 
 async function refreshFindings() {
+  if (graphVisible) renderGraph();   // keep the attack graph current as findings arrive
   const r = await fetch(`/api/runs/${token}/state`);
   const s = await r.json();
   if (!s.findings || !s.findings.length) return;
@@ -168,6 +169,51 @@ async function refreshFindings() {
       + `<div class="sev">${esc(f.severity)} · ${esc(f.confidence)}</div>`;
     findingsEl.appendChild(div);
   }
+}
+
+// ---- Live / Attack-graph view toggle ----
+let cy = null;
+let graphVisible = false;
+
+function showView(v) {
+  graphVisible = v === "graph";
+  $("#log").hidden = graphVisible;
+  $("#graph").hidden = !graphVisible;
+  $("#tab-live").classList.toggle("active", !graphVisible);
+  $("#tab-graph").classList.toggle("active", graphVisible);
+  if (graphVisible) renderGraph();
+}
+$("#tab-live").onclick = () => showView("live");
+$("#tab-graph").onclick = () => showView("graph");
+
+async function renderGraph() {
+  if (!token || typeof cytoscape === "undefined") return;
+  let g;
+  try { g = await (await fetch(`/api/runs/${token}/graph`)).json(); } catch (e) { return; }
+  if (cy) { cy.destroy(); cy = null; }
+  if (!g.nodes || !g.nodes.length) { $("#graph").innerHTML = '<p class="empty" style="padding:14px">No graph yet — run a scan.</p>'; return; }
+  $("#graph").innerHTML = "";
+  cy = cytoscape({
+    container: $("#graph"),
+    elements: [...g.nodes, ...g.edges],
+    style: [
+      { selector: "node", style: {
+        "label": "data(label)", "color": "#cdd9e5", "font-size": 9, "font-family": "ui-monospace, monospace",
+        "text-wrap": "wrap", "text-max-width": 90, "text-valign": "bottom", "text-margin-y": 3 } },
+      { selector: 'node[type="host"]', style: {
+        "background-color": "#58a6ff", "shape": "round-rectangle", "width": 50, "height": 26,
+        "font-weight": "bold", "color": "#07101f", "text-valign": "center", "text-margin-y": 0 } },
+      { selector: 'node[type="service"]', style: { "background-color": "#2b3240", "shape": "ellipse", "width": 26, "height": 26 } },
+      { selector: 'node[type="finding"]', style: { "background-color": "#8b949e", "shape": "diamond", "width": 20, "height": 20 } },
+      { selector: 'node[sev="critical"], node[sev="high"]', style: { "background-color": "#f85149", "width": 26, "height": 26 } },
+      { selector: 'node[sev="medium"]', style: { "background-color": "#d29922" } },
+      { selector: 'node[sev="low"]', style: { "background-color": "#58a6ff" } },
+      { selector: "edge", style: {
+        "width": 1.4, "line-color": "#30363d", "target-arrow-color": "#30363d",
+        "target-arrow-shape": "triangle", "arrow-scale": 0.8, "curve-style": "bezier" } },
+    ],
+    layout: { name: "breadthfirst", directed: true, spacingFactor: 1.25, padding: 24 },
+  });
 }
 
 $("#report").onclick = () => window.open(`/api/runs/${token}/report`, "_blank");

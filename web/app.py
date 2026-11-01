@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from agent import config  # noqa: E402
 from agent.engine import Engine  # noqa: E402
 from agent.llm import LLM  # noqa: E402
-from agent.report import write_report, build_html, runs_index  # noqa: E402
+from agent.report import write_report, build_html, runs_index, build_graph  # noqa: E402
 from agent.scope import Scope  # noqa: E402
 from agent.store import Store  # noqa: E402
 
@@ -236,6 +236,25 @@ def report_by_id(run_id: int):
     html = build_html(store, run_id)
     store.close()
     return HTMLResponse(html)
+
+
+@app.get("/api/runs/{token}/graph")
+def run_graph(token: str):
+    sess = SESSIONS.get(token)
+    if not sess or sess.run_id is None:
+        return {"nodes": [], "edges": []}
+    store = Store()
+    g = build_graph(store, sess.run_id)
+    store.close()
+    return g
+
+
+@app.get("/api/report/{run_id}/graph")
+def report_graph(run_id: int):
+    store = Store()
+    g = build_graph(store, run_id)
+    store.close()
+    return g
 
 
 @app.get("/api/reports")

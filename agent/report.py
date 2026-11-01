@@ -262,6 +262,45 @@ def write_html(store, run_id: int) -> Path:
     return path
 
 
+def build_graph(store, run_id: int) -> dict:
+    """Attack-surface graph for a run: host → services → notable findings, as
+    Cytoscape nodes/edges. (Info-level findings are omitted to keep it focused.)"""
+    db = store.db
+    nodes: list[dict] = []
+    edges: list[dict] = []
+    seen: set[str] = set()
+
+    def add(node: dict) -> None:
+        if node["data"]["id"] not in seen:
+            seen.add(node["data"]["id"])
+            nodes.append(node)
+
+    for h in db.execute("SELECT id, ip FROM hosts WHERE run_id=?", (run_id,)):
+        add({"data": {"id": f"h{h['id']}", "label": h["ip"], "type": "host"}})
+
+    for s in db.execute(
+        "SELECT s.* FROM services s JOIN hosts h ON s.host_id=h.id WHERE h.run_id=?", (run_id,)
+    ):
+        sid = f"s{s['id']}"
+        prod = f"{s['product']} {s['version']}".strip()
+        add({"data": {"id": sid, "label": f"{s['port']}/{s['name']}", "type": "service", "info": prod}})
+        if f"h{s['host_id']}" in seen:
+            edges.append({"data": {"id": f"eh{s['host_id']}-{sid}",
+                                   "source": f"h{s['host_id']}", "target": sid}})
+
+    for f in db.execute(
+        "SELECT * FROM findings WHERE run_id=? AND severity!='info' ORDER BY id", (run_id,)
+    ):
+        fid = f"f{f['id']}"
+        add({"data": {"id": fid, "label": (f["title"] or "")[:40], "type": "finding",
+                      "sev": f["severity"], "kind": f["kind"]}})
+        src = (f"s{f['service_id']}" if f["service_id"] and f"s{f['service_id']}" in seen
+               else f"h{f['host_id']}" if f["host_id"] and f"h{f['host_id']}" in seen else None)
+        if src:
+            edges.append({"data": {"id": f"e{src}-{fid}", "source": src, "target": fid}})
+    return {"nodes": nodes, "edges": edges}
+
+
 def runs_index(store) -> list[dict]:
     """Summary of every run, newest first, for the reports history page."""
     rows = store.db.execute("SELECT * FROM runs ORDER BY id DESC").fetchall()

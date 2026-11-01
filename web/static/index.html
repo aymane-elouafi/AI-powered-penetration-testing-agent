@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>recon-agent</title>
 <link rel="stylesheet" href="/static/app.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.30.2/cytoscape.min.js"></script>
 </head>
 <body>
 <header>
@@ -21,8 +22,14 @@
 
 <main>
   <section class="col">
-    <h2>Live activity <span style="margin-left:auto;font-weight:400;text-transform:none;letter-spacing:0">commands &amp; output, as they run</span></h2>
+    <h2>
+      <span class="viewtabs">
+        <button id="tab-live" class="tab active">Live activity</button>
+        <button id="tab-graph" class="tab">Attack graph</button>
+      </span>
+    </h2>
     <div id="log" class="log" aria-live="polite"></div>
+    <div id="graph" class="graphpane" hidden></div>
   </section>
 
   <section class="col">
