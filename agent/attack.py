@@ -18,6 +18,7 @@ TOOL_ATTCK: dict[str, tuple[str, str]] = {
     "smb_shares": ("T1135", "Network Share Discovery"),
     "dns_axfr": ("T1590.002", "Gather Victim Network Information: DNS"),
     "searchsploit": ("T1588.005", "Obtain Capabilities: Exploits"),
+    "msf_search": ("T1588.005", "Obtain Capabilities: Exploits"),
     "run_command": ("T1059", "Command and Scripting Interpreter"),
     "msf_exploit": ("T1210", "Exploitation of Remote Services"),
 }
@@ -30,6 +31,8 @@ REMEDIATION: dict[str, str] = {
                        "upgrade to a fixed release and limit exposure.",
     "exploit-ref": "A public exploit exists for this product/version. Upgrade to a patched release or apply the "
                    "vendor fix; restrict who can reach the service until then.",
+    "exploit-candidate": "Metasploit ships a working exploit module for this service. Treat it as exploitable: "
+                         "patch or upgrade the service and restrict network access to it immediately.",
     "smb-null": "Disable anonymous/null SMB sessions and require authentication; limit share access to named users.",
     "smb-share": "Review share permissions — remove anonymous access and any world-readable/writable shares.",
     "smb-users": "Restrict anonymous user enumeration (RestrictAnonymous); it helps attackers build a target list.",

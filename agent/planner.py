@@ -10,6 +10,8 @@ catalogue and the scope before it can run. The model never executes anything.
 from __future__ import annotations
 
 import ipaddress
+import json
+import re
 
 from .exploits import match_exploit
 from .sandbox import ALLOWED_BINARIES, SandboxError, validate_argv
@@ -47,6 +49,35 @@ def enum_plan(svc: dict) -> list[tuple[str, dict]]:
         return [("nmap_nse", {"scripts": "ftp-anon,ftp-syst"})]
     return []
 
+
+_WORD = re.compile(r"[A-Za-z]{3,}")
+
+# Product keywords that have remote exploit modules in Metasploit — used to search MSF
+# when the curated map has no match, so the agent discovers exploits on any box.
+_VULN_KW = ("mod_ssl", "proftpd", "vsftpd", "unrealircd", "samba", "exim", "tomcat",
+            "jboss", "drupal", "joomla", "webmin", "distcc", "rmiregistry", "rmi",
+            "tnftp", "wu-ftpd", "elasticsearch", "jenkins", "struts", "shellshock")
+
+
+def sploit_query(svc: dict) -> str | None:
+    """A clean Exploit-DB query, or None. Skips services with no real product name
+    (e.g. rpcbind whose only 'version' is a number) so we don't search for '1'."""
+    product = (svc.get("product") or "").split("(")[0].strip()
+    if not _WORD.search(product):
+        return None
+    return f"{product} {(svc.get('version') or '').strip()}".strip()
+
+
+def msf_keyword(svc: dict) -> str | None:
+    """A Metasploit search keyword for a service, or None (only for products with
+    known remote exploit modules, to keep the search focused)."""
+    text = f"{svc.get('product', '')} {svc.get('name', '')}".lower()
+    for kw in _VULN_KW:
+        if kw in text:
+            return kw
+    return None
+
+
 def single_hosts(scope) -> list[str]:
     """/32 targets, scanned directly without a discovery sweep."""
     return [str(n.network_address) for n in scope.targets
@@ -74,6 +105,12 @@ class Planner:
             return True
         self._done.add(sig)
         return False
+
+    def _host_ip(self, host_id) -> str | None:
+        if host_id is None:
+            return None
+        r = self.store.db.execute("SELECT ip FROM hosts WHERE id=?", (host_id,)).fetchone()
+        return r["ip"] if r else None
 
     def next_action(self) -> dict | None:
         """Return the next action dict, or None when there is nothing left to do."""
@@ -131,16 +168,15 @@ class Planner:
                         action["knowledge_id"] = kid
                     return action
 
-        # 3. Look up public exploits for every identified product+version (deterministic).
+        # 3. Look up public exploits for every identified product (skips junk queries).
         for host in state["hosts"]:
             for svc in host["services"]:
-                verstr = " ".join(x for x in (svc["product"], svc["version"]) if x).strip()
-                if verstr and not self._seen(f"sploit:{verstr.lower()}"):
-                    return self._mk("searchsploit", {"query": verstr},
-                                    f"Check Exploit-DB for {verstr}.")
+                q = sploit_query(svc)
+                if q and not self._seen(f"sploit:{q.lower()}"):
+                    return self._mk("searchsploit", {"query": q}, f"Check Exploit-DB for {q}.")
 
         # 3b. Validate a KNOWN exploit where a service fingerprint matches our curated map.
-        #     This is tier 'exploit' -> it goes through the operator's approval button
+        #     Tier 'exploit' -> goes through the operator's approval button
         #     (scope.auto_allowed('exploit') is always False) and only hits in-scope hosts.
         for host in state["hosts"]:
             if not self.scope.contains(host["ip"]):
@@ -148,14 +184,42 @@ class Planner:
             for svc in host["services"]:
                 e = match_exploit(svc["product"], svc["version"], svc["port"])
                 if e and not self._seen(f"exploit:{svc['id']}:{e['module']}"):
-                    action = self._mk(
+                    return self._mk(
                         "msf_exploit",
                         {"target": host["ip"], "module": e["module"],
                          "payload": e.get("payload", ""), "lport": e["lport"]},
                         f"Validate {e['name']} ({e['cve']}) on {host['ip']}:{svc['port']} "
-                        f"— success gives {e['gives']}.",
-                    )
-                    return action
+                        f"— success gives {e['gives']}.")
+
+        # 3c. No curated match -> ASK METASPLOIT. Search its modules by the service's product
+        #     so the agent discovers an exploit on ANY box, not just a hardcoded list.
+        if self.scope.raw.get("exploit_search", True):
+            for host in state["hosts"]:
+                if not self.scope.contains(host["ip"]):
+                    continue
+                for svc in host["services"]:
+                    if match_exploit(svc["product"], svc["version"], svc["port"]):
+                        continue
+                    kw = msf_keyword(svc)
+                    if kw and not self._seen(f"msfsearch:{kw}"):
+                        return self._mk("msf_search",
+                                        {"query": kw, "target": host["ip"], "port": svc["port"]},
+                                        f"Search Metasploit for an exploit matching {svc['name']} ({kw}).")
+
+            # 3d. Try a module that the Metasploit search turned up (gated, scope-locked).
+            for f in state["findings"]:
+                if f["kind"] != "exploit-candidate":
+                    continue
+                refs = json.loads(f["refs"] or "[]")
+                module = refs[0]["id"] if refs else None
+                ip = self._host_ip(f["host_id"])
+                if not module or not ip or not self.scope.contains(ip):
+                    continue
+                if self._seen(f"exploit:disc:{f['service_id']}:{module}"):
+                    continue
+                return self._mk("msf_exploit",
+                                {"target": ip, "module": module, "payload": "", "lport": 4455},
+                                f"Try the Metasploit module {module} that search found for this service.")
 
         # 4. Mark services enumerated (so we don't loop) once their enum tools have run.
         self._mark_enumerated(state)

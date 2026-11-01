@@ -452,6 +452,15 @@ _reg(Tool(
     apply=_apply_msf,
 ))
 
+_reg(Tool(
+    name="msf_search", tier="low",
+    description="Search Metasploit's exploit modules for a service's product, to discover a "
+                "matching exploit on any box. Read-only — queries the local module DB, no target.",
+    params={"query": {"type": "str", "desc": "product keyword, e.g. 'samba' or 'proftpd'", "required": True}},
+    build=lambda a: ["msf-search", *str(a["query"]).split()],
+    apply=_apply_msf_search,
+))
+
 
 def catalogue_text(scope) -> str:
     """The tool list shown to the planner, with an (auto)/(needs approval) tag per tier."""
