@@ -218,26 +218,63 @@ _RCE_PROOF = re.compile(r"uid=\d+|Linux \S+ \d|Microsoft Windows \[", re.I)
 _MSF_SESSION = re.compile(r"session (\d+) opened|Command shell session|Meterpreter session", re.I)
 
 
+# A CTF/lab flag: a 32-hex md5 line, or an HTB{...}/flag{...} token.
+_FLAG = re.compile(r"\b[a-f0-9]{32}\b|(?:htb|flag|FLAG)\{[^}]+\}")
+
+
 def _apply_msf(output: str, ctx: ToolContext) -> list[dict]:
     confirmed = bool(_RCE_PROOF.search(output))
     session = bool(_MSF_SESSION.search(output))
-    # Pull the proof lines (id / uname output) for the report.
     proof = [ln.strip() for ln in output.splitlines()
              if _RCE_PROOF.search(ln) or ln.strip().startswith("uid=")][:6]
+    findings: list[dict] = []
     if confirmed or session:
-        return [{
+        root = "uid=0(root)" in output or "root)" in "".join(proof)
+        findings.append({
             "host_id": ctx.host_id, "service_id": ctx.service_id, "kind": "exploit-confirmed",
-            "title": "EXPLOIT CONFIRMED — code execution achieved" if confirmed
+            "title": ("EXPLOIT CONFIRMED — ROOT code execution" if root else
+                      "EXPLOIT CONFIRMED — code execution achieved") if confirmed
                      else "Exploit opened a session (verify manually)",
             "detail": ("Proof of code execution:\n" + "\n".join(proof)) if proof
                       else "A session/shell was opened by the exploit module.",
             "severity": "critical", "confidence": "confirmed" if confirmed else "likely",
-        }]
+        })
+        # Post-exploitation loot (from the ===SUDO===/===FLAGS===/===SUID=== section).
+        flags = [f for f in sorted(set(_FLAG.findall(output))) if f]
+        if flags:
+            findings.append({
+                "host_id": ctx.host_id, "service_id": ctx.service_id, "kind": "flag",
+                "title": f"FLAG captured: {flags[0]}",
+                "detail": "\n".join(flags[:10]), "severity": "critical", "confidence": "confirmed",
+            })
+        privesc = _between(output, "===SUDO===", "===FLAGS===").strip()
+        suid = _between(output, "===SUID===", None).strip()
+        hints = []
+        if privesc and "may not run sudo" not in privesc.lower():
+            hints.append("sudo -l:\n" + privesc[:500])
+        if suid:
+            hints.append("SUID binaries:\n" + suid[:600])
+        if hints:
+            findings.append({
+                "host_id": ctx.host_id, "service_id": ctx.service_id, "kind": "privesc-path",
+                "title": "Privilege-escalation leads on the shell",
+                "detail": "\n\n".join(hints), "severity": "high", "confidence": "likely",
+            })
+        return findings
     return [{
         "host_id": ctx.host_id, "service_id": ctx.service_id, "kind": "exploit-attempt",
         "title": "Exploit attempted — no session (target may be patched/not vulnerable)",
         "detail": "\n".join(output.splitlines()[-15:])[:1200], "severity": "info",
     }]
+
+
+def _between(text: str, start: str, end: str | None) -> str:
+    i = text.find(start)
+    if i < 0:
+        return ""
+    i += len(start)
+    j = text.find(end, i) if end else len(text)
+    return text[i:j if j >= 0 else len(text)]
 
 
 # Metasploit `search` output row: "<n>  exploit/path  <date>  <rank>  <check>  <desc>"

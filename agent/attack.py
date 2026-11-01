@@ -43,6 +43,10 @@ REMEDIATION: dict[str, str] = {
     "web-vuln": "Address the flagged web issues: update server software, remove dangerous files, set security headers.",
     "web-tech": "Keep the identified software patched and remove version banners where possible.",
     "service": "Keep this service patched to the latest version; disable it if it isn't needed.",
+    "privesc-path": "Remove unnecessary SUID/SGID bits and tighten sudo rules; a local user "
+                    "could use these to escalate to root.",
+    "flag": "Capture-the-flag proof that full access was achieved — remediate the root-cause "
+            "finding that gave the shell.",
     "nse": "Review the script output; follow up on anything that reveals versions, users or misconfiguration.",
 }
 

