@@ -25,6 +25,8 @@ def _print_event(kind: str, data: dict) -> None:
         src = C["d"] + f"[{data['source']}]" + C["x"]
         print(f"{C['b']}#{data['step']}{C['x']} {data['tool']} → {data['target']} "
               f"({data['decision']}) {src}\n   {C['d']}{data['rationale']}{C['x']}")
+    elif kind == "cmd_start":
+        print(f"   {C['g']}${C['x']} {C['d']}{data['command']}{C['x']}")
     elif kind == "result":
         col = C["g"] if data["status"] == "done" else C["y"]
         print(f"   {col}{data['status']}{C['x']} in {data['elapsed']}s · {data['findings']} finding(s)")

@@ -86,10 +86,29 @@ class Engine:
             self.store.finish_action(action_id, "error", summary="denied by operator")
             return
 
-        # Build + run.
+        # Build the exact command, show it, then run it with output streaming live.
         try:
             argv = TOOLS[tool].build(action["args"])
-            result = sandbox.run(argv, action_id)
+        except (SandboxError, ScopeError, KeyError, TypeError) as e:
+            self.store.finish_action(action_id, "blocked", summary=str(e))
+            self.on_event("blocked", {"step": step, "tool": tool, "reason": str(e)})
+            return
+        command = " ".join(argv)
+        self.store.set_command(action_id, command)
+        self.on_event("cmd_start", {"step": step, "tool": tool, "command": command})
+
+        emitted = {"n": 0}
+
+        def _on_output(line: str) -> None:
+            # Stream output to the UI, capped so one noisy tool can't flood the event log.
+            if emitted["n"] < 300:
+                self.on_event("cmd_output", {"step": step, "line": line})
+            elif emitted["n"] == 300:
+                self.on_event("cmd_output", {"step": step, "line": "… output truncated (full output in report)"})
+            emitted["n"] += 1
+
+        try:
+            result = sandbox.run(argv, action_id, on_output=_on_output)
         except (SandboxError, ScopeError) as e:
             self.store.finish_action(action_id, "blocked", summary=str(e))
             self.on_event("blocked", {"step": step, "tool": tool, "reason": str(e)})

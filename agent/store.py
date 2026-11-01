@@ -68,6 +68,15 @@ class Store:
         self.db = sqlite3.connect(str(path))
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        # Migration: the exact command string each action ran (shown live and in reports).
+        try:
+            self.db.execute("ALTER TABLE actions ADD COLUMN command TEXT")
+        except sqlite3.OperationalError:
+            pass  # column already exists
+        self.db.commit()
+
+    def set_command(self, action_id: int, command: str) -> None:
+        self.db.execute("UPDATE actions SET command=? WHERE id=?", (command, action_id))
         self.db.commit()
 
     # ---- runs ----

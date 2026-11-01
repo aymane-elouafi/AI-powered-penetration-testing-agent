@@ -13,8 +13,10 @@ so this is the second lock, not the only one.
 from __future__ import annotations
 
 import subprocess
+import threading
 import time
 from pathlib import Path
+from typing import Callable
 
 from . import config
 from .scope import Scope, ScopeError, extract_ips
@@ -71,8 +73,14 @@ class Sandbox:
     def _validate(self, argv: list[str]) -> None:
         validate_argv(self.scope, argv)
 
-    def run(self, argv: list[str], action_id: int, timeout: int | None = None) -> dict:
-        """Validate then execute `argv` inside the container. Returns status + artifact path."""
+    def run(self, argv: list[str], action_id: int, timeout: int | None = None,
+            on_output: "Callable[[str], None] | None" = None) -> dict:
+        """Validate then execute `argv` inside the container, streaming output line by line.
+
+        `on_output(line)` is called for each line as it arrives, so the UI can show the
+        tool running live. The full output is still written to the artifact file and
+        returned. Returns status + artifact path + output + elapsed.
+        """
         self._validate(argv)
         timeout = timeout or config.TOOL_TIMEOUT_S
         artifact = self.run_dir / f"action-{action_id}-{Path(argv[0]).name}.txt"
@@ -82,17 +90,35 @@ class Sandbox:
             "timeout", "--signal=KILL", str(timeout), *argv,
         ]
         started = time.time()
-        try:
-            proc = subprocess.run(
-                docker_cmd, capture_output=True, text=True,
-                timeout=timeout + 15,  # outer guard in case `timeout` itself wedges
-            )
-            out = (proc.stdout or "") + ("\n[stderr]\n" + proc.stderr if proc.stderr else "")
-            status = "done" if proc.returncode == 0 else ("timeout" if proc.returncode == 137 else "error")
-        except subprocess.TimeoutExpired as e:
-            out = (e.stdout or "") + "\n[killed: outer timeout]\n"
-            status = "timeout"
+        lines: list[str] = []
+        timed_out = {"v": False}
+        proc = subprocess.Popen(
+            docker_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, bufsize=1,
+        )
 
+        def _kill():
+            timed_out["v"] = True
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+        guard = threading.Timer(timeout + 15, _kill)  # outer guard if `timeout` itself wedges
+        guard.start()
+        try:
+            for line in proc.stdout:            # blocks until each line (or EOF)
+                lines.append(line)
+                if on_output is not None:
+                    on_output(line.rstrip("\n"))
+            proc.wait()
+        finally:
+            guard.cancel()
+
+        out = "".join(lines)
+        rc = proc.returncode
+        status = ("timeout" if timed_out["v"] or rc == 137
+                  else "done" if rc == 0 else "error")
         artifact.write_text(out)
         return {
             "status": status,

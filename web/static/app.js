@@ -6,21 +6,108 @@ const statusEl = $("#status");
 const logEl = $("#log");
 const approvalsEl = $("#approvals");
 const findingsEl = $("#findings");
+const esc = (s) => String(s ?? "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+
+const steps = {};  // step number -> { block, head, output }
 
 function setStatus(s) { statusEl.className = "status " + s; statusEl.textContent = s; }
 
-function log(html, cls = "") {
+function logMeta(html) {
   const div = document.createElement("div");
-  if (cls) div.className = cls;
+  div.className = "meta-line";
   div.innerHTML = html;
   logEl.appendChild(div);
-  logEl.scrollTop = logEl.scrollHeight;
+  autoscroll();
 }
 
-const esc = (s) => String(s ?? "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+function autoscroll() {
+  // Only stick to the bottom if the user is already near it.
+  if (logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 120) logEl.scrollTop = logEl.scrollHeight;
+}
+
+function stepBlock(step) {
+  if (steps[step]) return steps[step];
+  const block = document.createElement("div");
+  block.className = "stepblock";
+  block.id = `step-${step}`;
+  block.innerHTML = `<div class="stephead"></div><div class="why"></div>`;
+  logEl.appendChild(block);
+  const s = { block, head: block.querySelector(".stephead"), why: block.querySelector(".why"), output: null };
+  steps[step] = s;
+  return s;
+}
+
+function handle(ev) {
+  const d = ev.data || {};
+  switch (ev.kind) {
+    case "run_start":
+      logMeta(`▸ run #${d.run_id} — <b>${esc(d.engagement)}</b>`); break;
+    case "container":
+      logMeta(`· ${esc(d.msg)}`); break;
+    case "step": {
+      const s = stepBlock(d.step);
+      const gate = d.decision === "auto" ? "" : ` · <span class="gate">${esc(d.decision)}</span>`;
+      s.head.innerHTML = `<span class="num">#${d.step}</span> <b>${esc(d.tool)}</b> `
+        + `<span class="arrow">→</span> <span class="tgt">${esc(d.target)}</span> `
+        + `<span class="src">[${esc(d.source)}]</span>${gate} <span class="state running">running</span>`;
+      s.why.textContent = d.rationale || "";
+      autoscroll(); break;
+    }
+    case "cmd_start": {
+      const s = stepBlock(d.step);
+      const cmd = document.createElement("div");
+      cmd.className = "cmdline";
+      cmd.innerHTML = `<span class="prompt">$</span> ${esc(d.command)}`;
+      s.block.appendChild(cmd);
+      s.output = document.createElement("pre");
+      s.output.className = "output";
+      s.block.appendChild(s.output);
+      autoscroll(); break;
+    }
+    case "cmd_output": {
+      const s = steps[d.step];
+      if (s && s.output) { s.output.textContent += d.line + "\n"; autoscroll(); }
+      break;
+    }
+    case "result": {
+      const s = stepBlock(d.step);
+      const stEl = s.head.querySelector(".state");
+      if (stEl) {
+        stEl.className = "state " + (d.status === "done" ? "ok" : "warn");
+        stEl.textContent = `${d.status} · ${d.elapsed}s · ${d.findings} finding(s)`;
+      }
+      refreshFindings(); break;
+    }
+    case "blocked": {
+      const s = stepBlock(d.step);
+      const stEl = s.head.querySelector(".state");
+      if (stEl) { stEl.className = "state bad"; stEl.textContent = "blocked: " + d.reason; }
+      break;
+    }
+    case "approval_needed":
+      addApproval(d); break;
+    case "approval_done": {
+      const c = document.getElementById(`appr-${d.step}`);
+      if (c) c.remove();
+      if (!approvalsEl.children.length) approvalsEl.innerHTML = '<p class="empty">Gated steps will appear here.</p>';
+      break;
+    }
+    case "idle":
+      logMeta(`· ${esc(d.msg)}`); break;
+    case "error":
+      logMeta(`<span class="bad">error: ${esc(d.msg)}</span>`); setStatus("error"); break;
+    case "run_end":
+      setStatus("done");
+      logMeta(`<span class="ok">▪ run finished</span>`);
+      $("#report").disabled = false;
+      refreshFindings(); break;
+  }
+}
 
 $("#start").onclick = async () => {
-  logEl.innerHTML = ""; approvalsEl.innerHTML = ""; findingsEl.innerHTML = "";
+  logEl.innerHTML = ""; approvalsEl.innerHTML = '<p class="empty">Gated steps will appear here.</p>';
+  findingsEl.innerHTML = '<p class="empty">No findings yet.</p>';
+  for (const k in steps) delete steps[k];
   $("#report").disabled = true;
   setStatus("running");
   const scope_path = $("#scope").value.trim();
@@ -38,44 +125,6 @@ function listen() {
   const es = new EventSource(`/api/runs/${token}/events`);
   es.onmessage = (m) => handle(JSON.parse(m.data));
   es.onerror = () => { es.close(); };
-}
-
-function handle(ev) {
-  const d = ev.data || {};
-  switch (ev.kind) {
-    case "run_start":
-      log(`<span class="meta">run #${d.run_id} — ${esc(d.engagement)}</span>`); break;
-    case "container":
-      log(`<span class="meta">· ${esc(d.msg)}</span>`); break;
-    case "step":
-      log(`<span class="step">#${d.step} <b>${esc(d.tool)}</b> → ${esc(d.target)} `
-        + `<span class="src">[${esc(d.source)}]</span> <span class="meta">(${esc(d.decision)})</span></span>`
-        + `<div class="why">   ${esc(d.rationale)}</div>`); break;
-    case "result": {
-      const cls = d.status === "done" ? "ok" : "warn";
-      log(`   <span class="${cls}">${esc(d.status)}</span> · ${d.elapsed}s · ${d.findings} finding(s)`);
-      refreshFindings(); break;
-    }
-    case "blocked":
-      log(`   <span class="bad">BLOCKED</span>: ${esc(d.reason)}`); break;
-    case "approval_needed":
-      addApproval(d); break;
-    case "approval_done": {
-      const c = document.getElementById(`appr-${d.step}`);
-      if (c) c.remove();
-      if (!approvalsEl.children.length) approvalsEl.innerHTML = '<p class="empty">Gated steps will appear here.</p>';
-      break;
-    }
-    case "idle":
-      log(`<span class="meta">${esc(d.msg)}</span>`); break;
-    case "error":
-      log(`<span class="bad">error: ${esc(d.msg)}</span>`); setStatus("error"); break;
-    case "run_end":
-      setStatus("done");
-      log(`<span class="ok">run finished</span>`);
-      $("#report").disabled = false;
-      refreshFindings(); break;
-  }
 }
 
 function addApproval(d) {
@@ -114,7 +163,7 @@ async function refreshFindings() {
   for (const f of s.findings) {
     const div = document.createElement("div");
     div.className = "finding " + f.severity;
-    div.innerHTML = `<div class="t">${esc(f.title)}</div>`
+    div.innerHTML = `<div class="t"><span class="dot"></span>${esc(f.title)}</div>`
       + `<div class="sev">${esc(f.severity)} · ${esc(f.confidence)}</div>`;
     findingsEl.appendChild(div);
   }
@@ -122,12 +171,10 @@ async function refreshFindings() {
 
 $("#report").onclick = () => window.open(`/api/runs/${token}/report`, "_blank");
 
-// Pressing Enter in the target or scope box starts the run (same as clicking Start).
 ["target", "scope"].forEach((id) =>
   $("#" + id).addEventListener("keydown", (e) => { if (e.key === "Enter") $("#start").click(); }));
 
-// On page load: if a run from this tab is still on the server, reconnect to it and
-// replay the whole log — so navigating to Reports and back doesn't lose a running scan.
+// On page load: reconnect to a run still live on the server (survives navigation/reload).
 (async function reconnect() {
   let saved;
   try { saved = sessionStorage.getItem("reconToken"); } catch (e) { return; }
@@ -138,7 +185,7 @@ $("#report").onclick = () => window.open(`/api/runs/${token}/report`, "_blank");
     token = saved;
     setStatus(a.done ? "done" : "running");
     if (a.done) $("#report").disabled = false;
-    listen();            // replays every event, rebuilding the log, findings and approvals
+    listen();            // replays every event, rebuilding the stream, findings and approvals
     refreshFindings();
   } catch (e) { try { sessionStorage.removeItem("reconToken"); } catch (_) {} }
 })();
