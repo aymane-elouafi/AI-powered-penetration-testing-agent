@@ -93,6 +93,8 @@ function handle(ev) {
       if (!approvalsEl.children.length) approvalsEl.innerHTML = '<p class="empty">Gated steps will appear here.</p>';
       break;
     }
+    case "thought":
+      logMeta(`<span class="think">🧠 ${esc(d.msg)}</span>`); break;
     case "idle":
       logMeta(`· ${esc(d.msg)}`); break;
     case "error":

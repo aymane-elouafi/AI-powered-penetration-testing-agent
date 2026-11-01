@@ -41,7 +41,7 @@ class Engine:
             container.ensure(self.scope, vpn_ovpn)
 
         sandbox = Sandbox(self.scope, run_id)
-        planner = Planner(self.scope, self.store, run_id, llm=self.llm)
+        planner = Planner(self.scope, self.store, run_id, llm=self.llm, on_event=self.on_event)
         deadline = time.time() + self.scope.max_minutes * 60
         step = 0
         status = "error"

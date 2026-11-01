@@ -107,3 +107,5 @@ h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: v
   background: var(--panel2); border: 1px solid var(--border); border-radius: 10px;
   height: 72vh; overflow: hidden;
 }
+
+.think { color: #a371f7; }

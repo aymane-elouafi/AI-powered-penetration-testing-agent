@@ -122,6 +122,22 @@ class Research:
         except Exception:  # noqa: BLE001 — research must never sink the engagement
             return []
 
+    def exploit_notes(self, product: str, version: str = "", max_chars: int = 1400) -> str:
+        """Short web notes on exploiting a service, for the LLM to reason over before it
+        picks an exploit. Returns '' when offline/disabled or on any failure; never raises.
+        Carries only product/version (never a target IP) in the query."""
+        if not self.enabled or self.offline_only:
+            return ""
+        try:
+            raw = re.sub(r"[^\w.\-+ ]", " ", f"{product} {version}").strip()
+            query = f"{raw} exploit metasploit"[:MAX_QUERY_CHARS]
+            self._assert_no_ip(query)
+            results = self._search(query)
+            notes = [f"- {r['title']}: {r['snippet'][:180]}" for r in results[:4] if r.get("snippet")]
+            return "\n".join(notes)[:max_chars]
+        except Exception:  # noqa: BLE001 — research must never sink the engagement
+            return ""
+
     # ---- query building (the safety gate) ----
 
     def _build_query(self, service: str, version: str) -> str:
