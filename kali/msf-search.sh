@@ -6,4 +6,5 @@
 # Usage: msf-search <keyword> [keyword ...]
 set -u
 [ "$#" -eq 0 ] && { echo "no query"; exit 0; }
+echo "QUERY: $*"
 msfconsole -q -x "search type:exploit $*; exit -y" 2>&1

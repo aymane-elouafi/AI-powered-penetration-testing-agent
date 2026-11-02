@@ -45,11 +45,20 @@ def proto_for(name: str, port: int | None = None) -> str | None:
     return by_port.get(port)
 
 
-def candidates(proto: str, found: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    """Credentials to try against a service: this protocol's defaults PLUS every credential
-    already found on the target (reuse across services). Deduped, metachar-free, capped."""
+def candidates(proto: str, found: list[tuple[str, str]],
+               found_users: list[str] | None = None) -> list[tuple[str, str]]:
+    """Credentials to try against a service: this protocol's defaults, PLUS every credential
+    already found on the target (reuse across services), PLUS harvested usernames tried with
+    their own name, the default passwords and any found passwords (the classic chaining that
+    cracks easy/medium boxes). Deduped, metachar-free, capped."""
     import re
-    pairs = list(DEFAULTS.get(proto, [])) + list(found)
+    found = list(found or [])
+    found_users = found_users or []
+    pairs = list(DEFAULTS.get(proto, [])) + found
+    pw_pool = list({p for _, p in DEFAULTS.get(proto, [])} | {p for _, p in found})
+    for u in found_users:
+        pairs.append((u, u))                       # username == password (very common)
+        pairs.extend((u, pw) for pw in pw_pool)    # harvested user × known passwords
     out, seen = [], set()
     for u, p in pairs:
         u, p = str(u), str(p)
@@ -59,4 +68,4 @@ def candidates(proto: str, found: list[tuple[str, str]]) -> list[tuple[str, str]
             continue
         seen.add((u, p))
         out.append((u, p))
-    return out[:40]
+    return out[:60]

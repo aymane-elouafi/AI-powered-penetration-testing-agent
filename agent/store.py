@@ -67,6 +67,10 @@ CREATE TABLE IF NOT EXISTS credentials (       -- working creds found, reused ac
   source TEXT, created REAL,
   UNIQUE(run_id, proto, username, password)
 );
+CREATE TABLE IF NOT EXISTS usernames (         -- usernames harvested, tried against auth services
+  run_id INTEGER, username TEXT, source TEXT,
+  UNIQUE(run_id, username)
+);
 """
 
 
@@ -221,6 +225,17 @@ class Store:
             "SELECT DISTINCT username, password FROM credentials WHERE run_id=?", (run_id,)
         ).fetchall()
         return [(r["username"], r["password"]) for r in rows]
+
+    def add_username(self, run_id: int, username: str, source: str = "enum") -> None:
+        username = (username or "").strip()
+        if username:
+            self.db.execute("INSERT OR IGNORE INTO usernames(run_id,username,source) VALUES(?,?,?)",
+                            (run_id, username, source))
+            self.db.commit()
+
+    def found_usernames(self, run_id: int) -> list[str]:
+        return [r["username"] for r in
+                self.db.execute("SELECT username FROM usernames WHERE run_id=?", (run_id,))]
 
     def resolve_context(self, run_id: int, ip: str, port: int | None) -> tuple[int | None, int | None]:
         """Map an action's target (ip, port) to (host_id, service_id) for apply()."""

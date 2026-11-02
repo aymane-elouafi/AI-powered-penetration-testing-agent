@@ -144,6 +144,9 @@ def _apply_smb(output: str, ctx: ToolContext) -> list[dict]:
         })
     users = re.findall(r"user:\[([^\]]+)\]", output)
     if users:
+        for u in set(users):        # harvest for credential reuse against other services
+            if ctx.store is not None:
+                ctx.store.add_username(ctx.run_id, u, "smb")
         findings.append({
             "host_id": ctx.host_id, "service_id": ctx.service_id, "kind": "smb-users",
             "title": f"{len(set(users))} domain/local users enumerated",
@@ -283,12 +286,19 @@ _MSF_RANK = {"excellent": 0, "great": 1, "good": 2, "normal": 3, "average": 4, "
 
 
 def _apply_msf_search(output: str, ctx: ToolContext) -> list[dict]:
+    # The query is echoed as "QUERY: <keywords>" so we can keep only RELEVANT modules —
+    # a 'samba' search must not surface a Citrix module that merely mentions samba.
+    qm = re.search(r"QUERY:\s*(.+)", output)
+    kws = [w.lower() for w in (qm.group(1).split() if qm else []) if len(w) > 2]
     seen, mods = set(), []
     for m in _MSF_MOD.finditer(output):
         path, rank = m.group(1), m.group(2).lower()
-        if path not in seen:
-            seen.add(path)
-            mods.append((path, rank))
+        if path in seen:
+            continue
+        if kws and not any(k in path.lower() for k in kws):   # module path must match the query
+            continue
+        seen.add(path)
+        mods.append((path, rank))
     # Only surface genuinely usable modules (excellent/great/good), best first.
     good = sorted((p for p in mods if _MSF_RANK.get(p[1], 9) <= 2), key=lambda p: _MSF_RANK[p[1]])
     if not good:

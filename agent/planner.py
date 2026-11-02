@@ -110,7 +110,10 @@ class Planner:
         self._kb_cache: dict[int, list] = {}   # service_id -> [(tool, knowledge_id), ...]
         self._research_cls = _UNSET            # cached result of the lazy Research import
         self._exploit_decided: set[int] = set()   # service_ids the LLM/rules already chose for
-        self._assessed = False                 # LLM gave its one-time attack-surface assessment
+        self._assessed_at = -1                 # #major findings at last LLM assessment
+        self._assess_count = 0                 # bounded number of LLM assessments
+        self._proposed: set[str] = set()       # canonical sigs of actions already proposed (global dedup)
+        self._cred_state: dict[int, tuple] = {}   # service_id -> (spray rounds, cred/user count then)
 
     def _seen(self, sig: str) -> bool:
         if sig in self._done:
@@ -127,23 +130,46 @@ class Planner:
     def _seen_peek(self, sig: str) -> bool:
         return sig in self._done   # check without marking (for frontier scoring)
 
+    def _memory_brief(self, state: dict) -> str:
+        """The agent's working memory — everything known so far, for the LLM to reason over:
+        services, notable findings, captured credentials and harvested usernames."""
+        lines = ["SERVICES:"]
+        for h in state["hosts"]:
+            for s in h["services"]:
+                lines.append(f"  {h['ip']}:{s['port']} {s['name']} {s['product']} {s['version']}".rstrip())
+        notable = [f for f in state["findings"] if f["severity"] in ("critical", "high", "medium")]
+        if notable:
+            lines.append("NOTABLE FINDINGS:")
+            for f in notable[:18]:
+                lines.append(f"  [{f['severity']}] {f['title']}")
+        found = self.store.found_creds(self.run_id)
+        if found:
+            lines.append("CREDENTIALS FOUND: " + ", ".join(f"{u}:{p}" for u, p in found[:12]))
+        users = self.store.found_usernames(self.run_id)
+        if users:
+            lines.append("USERNAMES HARVESTED: " + ", ".join(users[:20]))
+        return "\n".join(lines)
+
     def _assess_once(self, state: dict) -> None:
-        """One LLM look at the discovered services: which to attack first and why. Visible
-        in the live view as a 🧠 thought. Skipped when the LLM is off."""
-        if self._assessed or self.llm is None:
+        """LLM review of the FULL picture — the single best next move to get a shell, using
+        any creds/usernames found. Re-runs as major evidence accumulates (bounded). Visible
+        as a 🧠 thought; skipped when the LLM is off."""
+        if self.llm is None or self._assess_count >= 3:
             return
-        svcs = [(h["ip"], s) for h in state["hosts"] for s in h["services"]]
-        if not svcs:
+        if not any(h["services"] for h in state["hosts"]):
             return
-        self._assessed = True
-        brief = "\n".join(f"{ip}:{s['port']} {s['name']} {s['product']} {s['version']}".strip()
-                          for ip, s in svcs[:25])
-        self.on_event("thought", {"msg": "Assessing the attack surface…"})
+        major = sum(1 for f in state["findings"] if f["severity"] in ("critical", "high"))
+        if major <= self._assessed_at:            # nothing materially new since last review
+            return
+        self._assessed_at = major
+        self._assess_count += 1
+        self.on_event("thought", {"msg": "Reviewing everything known so far…"})
         try:
             txt = self.llm.chat(
-                [{"role": "system", "content": "You are an expert penetration tester. In ONE short "
-                  "sentence, name the service most likely to give a shell and why. Be specific."},
-                 {"role": "user", "content": f"Discovered services:\n{brief}\n\nAttack which first?"}],
+                [{"role": "system", "content": "You are an expert penetration tester. Given the full "
+                  "picture, state in ONE short sentence the single best next move to get a shell — "
+                  "reuse any credentials or usernames found. Be specific and concrete."},
+                 {"role": "user", "content": self._memory_brief(state) + "\n\nBest next move?"}],
                 max_tokens=600, timeout=90)
         except Exception:
             return
@@ -168,10 +194,14 @@ class Planner:
         if not svc["enumerated"]:
             items.append((self._enum_promise(svc), lambda h=host, s=svc: self._next_enum(h, s)))
 
-        # Credential testing on an auth service — default creds + every cred found so far.
+        # Credential testing on an auth service — default creds + every cred/username found
+        # so far. Re-runs once when NEW credentials appear (reuse across services).
         proto = creds.proto_for(svc.get("name"), svc.get("port"))
-        if proto and not self._seen_peek(f"cred:{svc['id']}"):
-            items.append((_P_CREDS, lambda h=host, s=svc, pr=proto: self._mk_cred_spray(h, s, pr)))
+        if proto:
+            rounds, last_n = self._cred_state.get(svc["id"], (0, -1))
+            now_n = len(self.store.found_creds(self.run_id)) + len(self.store.found_usernames(self.run_id))
+            if rounds == 0 or (now_n > last_n and rounds < 2):
+                items.append((_P_CREDS, lambda h=host, s=svc, pr=proto: self._mk_cred_spray(h, s, pr)))
 
         # Public-exploit lookup for a clean product/version.
         q = sploit_query(svc)
@@ -181,18 +211,21 @@ class Planner:
         return items
 
     def _mk_cred_spray(self, host: dict, svc: dict, proto: str) -> dict | None:
-        if self._seen(f"cred:{svc['id']}"):
-            return None
-        cands = creds.candidates(proto, self.store.found_creds(self.run_id))
+        found = self.store.found_creds(self.run_id)
+        harvested = self.store.found_usernames(self.run_id)
+        rounds = self._cred_state.get(svc["id"], (0, -1))[0]
+        self._cred_state[svc["id"]] = (rounds + 1, len(found) + len(harvested))
+        cands = creds.candidates(proto, found, harvested)
         if not cands:
             return None
-        users = sorted({u for u, _ in cands})[:8]
-        passwords = sorted({p for _, p in cands})[:10]
+        users = sorted({u for u, _ in cands})[:12]
+        passwords = sorted({p for _, p in cands})[:12]
+        tag = " (reusing found creds/usernames)" if rounds else ""
         return self._mk("cred_spray",
                         {"target": host["ip"], "port": svc["port"], "proto": proto,
                          "users": ",".join(users), "passwords": ",".join(passwords)},
-                        f"Test {len(users)}×{len(passwords)} default/known creds on "
-                        f"{proto} {host['ip']}:{svc['port']} (reuses creds found so far).")
+                        f"Test {len(users)}×{len(passwords)} creds on "
+                        f"{proto} {host['ip']}:{svc['port']}{tag}.")
 
     def _has_candidate(self, svc: dict, state: dict) -> bool:
         if match_exploit(svc["product"], svc["version"], svc["port"]):
@@ -286,18 +319,29 @@ class Planner:
         frontier.sort(key=lambda it: -it[0])      # best-first
         for _promise, realize in frontier:
             action = realize()
-            if action is not None:                # realize() may return None if already done
-                return action
+            if action is None:                    # realize() may return None if already done
+                continue
+            canon = self._canon(action)           # GLOBAL dedup: never run the same thing twice
+            if canon in self._proposed:
+                continue
+            self._proposed.add(canon)
+            return action
 
-        # 4. Mark services enumerated (so we don't loop) once their enum tools have run.
+        # Nothing left on the frontier. (No generic LLM "suggest a random tool" step — it
+        # produced duplicate and wrong-service actions; the frontier + the exploit advisor
+        # are where the LLM adds value.)
         self._mark_enumerated(state)
-
-        # 5. Optional: let the LLM suggest one extra step from the catalogue.
-        suggestion = self._ask_llm(state)
-        if suggestion:
-            return suggestion
-
         return None
+
+    @staticmethod
+    def _canon(action: dict) -> str:
+        """A canonical signature for an action, so the same real step is never proposed twice
+        regardless of which code path generated it."""
+        a = action.get("args", {})
+        return "|".join(str(x) for x in (
+            action["tool"], a.get("target", ""), a.get("port", ""), a.get("query", ""),
+            a.get("module", ""), a.get("proto", ""), a.get("scripts", ""), a.get("users", ""),
+        ))
 
     def _mark_enumerated(self, state) -> None:
         for host in state["hosts"]:
