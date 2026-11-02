@@ -20,6 +20,7 @@ TOOL_ATTCK: dict[str, tuple[str, str]] = {
     "dns_axfr": ("T1590.002", "Gather Victim Network Information: DNS"),
     "searchsploit": ("T1588.005", "Obtain Capabilities: Exploits"),
     "msf_search": ("T1588.005", "Obtain Capabilities: Exploits"),
+    "cred_spray": ("T1110.001", "Brute Force: Password Guessing"),
     "run_command": ("T1059", "Command and Scripting Interpreter"),
     "msf_exploit": ("T1210", "Exploitation of Remote Services"),
 }
@@ -48,6 +49,8 @@ REMEDIATION: dict[str, str] = {
                     "could use these to escalate to root.",
     "flag": "Capture-the-flag proof that full access was achieved — remediate the root-cause "
             "finding that gave the shell.",
+    "credential": "A default/weak credential worked. Change it immediately, enforce a strong "
+                  "password policy, disable unused accounts, and never reuse passwords across services.",
     "nse": "Review the script output; follow up on anything that reveals versions, users or misconfiguration.",
 }
 

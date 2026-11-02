@@ -35,6 +35,12 @@ class Engine:
         approve_cb = approve_cb or (lambda action: False)
         run_id = self.store.start_run(self.scope)
         self.on_event("run_start", {"run_id": run_id, "engagement": self.scope.engagement})
+        if self.llm is not None:
+            self.on_event("thought", {"msg": f"LLM brain online ({getattr(self.llm, 'model', '?')}) — "
+                                             f"I'll research and reason about the best path before acting."})
+        else:
+            self.on_event("thought", {"msg": "No LLM reachable — running rule-based "
+                                             "(start LM Studio's local server on :1234 for the brain)."})
 
         if manage_container:
             self.on_event("container", {"msg": "starting Kali container with scope firewall"})
@@ -67,11 +73,12 @@ class Engine:
 
     def _execute(self, step, action, sandbox, planner, approve_cb) -> None:
         tool = action["tool"]
-        # Gate.
+        # Gate. (The approval UI/event is raised by the approve_cb itself — the web layer
+        # registers the pending approval and emits 'approval_needed'; the CLI prompts. The
+        # engine must NOT also emit it, or the web UI shows the card twice.)
         if self.scope.auto_allowed(action["tier"]):
             decision = "auto"
         else:
-            self.on_event("approval_needed", {"step": step, **action})
             decision = "approved" if approve_cb(action) else "denied"
 
         action_id = self.store.log_action(

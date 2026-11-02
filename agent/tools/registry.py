@@ -329,6 +329,32 @@ def _apply_nuclei(output: str, ctx: ToolContext) -> list[dict]:
     }]
 
 
+# netexec success line: "SSH  10.0.0.5  22  host  [+] user:pass" (optionally domain\user, (Pwn3d!))
+_CRED_HIT = re.compile(r"^(\w+)\s+\S+\s+\d+\s+\S+\s+\[\+\]\s+(?:[^:\s\\]+\\)?([^:\s]+):(\S*)", re.M)
+
+
+def _apply_cred_spray(output: str, ctx: ToolContext) -> list[dict]:
+    seen, hits = set(), []
+    for m in _CRED_HIT.finditer(output):
+        key = (m.group(1).lower(), m.group(2), m.group(3))
+        if key not in seen:
+            seen.add(key)
+            hits.append(key)
+    if not hits:
+        return []
+    for proto, user, pw in hits:
+        if ctx.store is not None:
+            ctx.store.add_cred(ctx.run_id, ctx.host_id, ctx.service_id, proto, user, pw, "cred-spray")
+    admin = "Pwn3d" in output
+    return [{
+        "host_id": ctx.host_id, "service_id": ctx.service_id, "kind": "credential",
+        "title": f"Valid credential{'s' if len(hits) > 1 else ''}: {hits[0][1]}:{hits[0][2]}"
+                 + (" (admin — Pwn3d!)" if admin else ""),
+        "detail": "\n".join(f"{p}  {u}:{pw}" for p, u, pw in hits),
+        "severity": "critical" if admin else "high", "confidence": "confirmed",
+    }]
+
+
 def _apply_nikto(output: str, ctx: ToolContext) -> list[dict]:
     hits = [ln.strip().lstrip("+ ").strip() for ln in output.splitlines()
             if ln.strip().startswith("+") and "Target" not in ln and "Start Time" not in ln]
@@ -503,6 +529,22 @@ _reg(Tool(
     build=lambda a: ["nuclei-scan",
                      f"{'https' if a.get('tls') else 'http'}://{a['target']}:{a['port']}"],
     apply=_apply_nuclei,
+))
+
+_reg(Tool(
+    name="cred_spray", tier="medium",
+    description="Test a small set of default/known credentials against an auth service "
+                "(SSH/SMB/FTP/MySQL/...) with netexec. Known-pair testing, not a wordlist "
+                "brute-force. A working credential is often a shell.",
+    params={
+        "target": {"type": "ip", "desc": "host IP", "required": True},
+        "port": {"type": "int", "desc": "service port", "required": False},
+        "proto": {"type": "str", "desc": "nxc protocol (ssh/smb/ftp/mysql/...)", "required": True},
+        "users": {"type": "str", "desc": "comma-separated usernames", "required": True},
+        "passwords": {"type": "str", "desc": "comma-separated passwords", "required": True},
+    },
+    build=lambda a: ["cred-spray", a["proto"], a["target"], a["users"], a["passwords"]],
+    apply=_apply_cred_spray,
 ))
 
 _reg(Tool(

@@ -42,7 +42,7 @@ def pick_exploit(llm, svc: dict, candidates: list[dict], notes: str = "") -> dic
     try:
         obj = llm.chat_json(
             [{"role": "system", "content": _PICK_SYS}, {"role": "user", "content": user}],
-            max_tokens=400,
+            max_tokens=800,
         )
     except Exception:
         return None

@@ -131,6 +131,7 @@ function listen() {
 }
 
 function addApproval(d) {
+  if (document.getElementById(`appr-${d.step}`)) return;   // already shown (e.g. on replay)
   if (approvalsEl.querySelector(".empty")) approvalsEl.innerHTML = "";
   const card = document.createElement("div");
   const danger = d.tier === "exploit";

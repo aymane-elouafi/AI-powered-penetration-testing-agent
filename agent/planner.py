@@ -13,7 +13,7 @@ import ipaddress
 import json
 import re
 
-from . import advisor
+from . import advisor, creds
 from .exploits import match_exploit
 from .sandbox import ALLOWED_BINARIES, SandboxError, validate_argv
 from .scope import ScopeError, extract_ips
@@ -55,6 +55,7 @@ def enum_plan(svc: dict) -> list[tuple[str, dict]]:
 # shell outranks more recon, so the agent pursues the path to code execution first.
 _P_EXPLOIT = 1.0          # a service with a known/discovered exploit module (the goal)
 _P_EXPLOIT_SEARCH = 0.78  # a vuln-keyword service to search Metasploit for
+_P_CREDS = 0.7            # test default/known creds on an auth service (a cred ~ a shell)
 _P_ENUM = {"web": 0.6, "smb": 0.6, "dns": 0.5, "ftp": 0.5, "other": 0.35}
 _P_SPLOIT = 0.4
 
@@ -143,12 +144,31 @@ class Planner:
         if not svc["enumerated"]:
             items.append((self._enum_promise(svc), lambda h=host, s=svc: self._next_enum(h, s)))
 
+        # Credential testing on an auth service — default creds + every cred found so far.
+        proto = creds.proto_for(svc.get("name"), svc.get("port"))
+        if proto and not self._seen_peek(f"cred:{svc['id']}"):
+            items.append((_P_CREDS, lambda h=host, s=svc, pr=proto: self._mk_cred_spray(h, s, pr)))
+
         # Public-exploit lookup for a clean product/version.
         q = sploit_query(svc)
         if q and not self._seen_peek(f"sploit:{q.lower()}"):
             items.append((_P_SPLOIT, lambda qq=q: self._mk_sploit(qq)))
 
         return items
+
+    def _mk_cred_spray(self, host: dict, svc: dict, proto: str) -> dict | None:
+        if self._seen(f"cred:{svc['id']}"):
+            return None
+        cands = creds.candidates(proto, self.store.found_creds(self.run_id))
+        if not cands:
+            return None
+        users = sorted({u for u, _ in cands})[:8]
+        passwords = sorted({p for _, p in cands})[:10]
+        return self._mk("cred_spray",
+                        {"target": host["ip"], "port": svc["port"], "proto": proto,
+                         "users": ",".join(users), "passwords": ",".join(passwords)},
+                        f"Test {len(users)}×{len(passwords)} default/known creds on "
+                        f"{proto} {host['ip']}:{svc['port']} (reuses creds found so far).")
 
     def _has_candidate(self, svc: dict, state: dict) -> bool:
         if match_exploit(svc["product"], svc["version"], svc["port"]):
@@ -436,7 +456,7 @@ class Planner:
         )
         try:
             obj = self.llm.chat_json([{"role": "system", "content": sys},
-                                      {"role": "user", "content": user}], max_tokens=512)
+                                      {"role": "user", "content": user}], max_tokens=700)
         except Exception:
             return None
         if not obj or obj.get("stop"):

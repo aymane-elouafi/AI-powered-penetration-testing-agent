@@ -60,6 +60,13 @@ CREATE TABLE IF NOT EXISTS knowledge (         -- learned playbooks, shared acro
   used INTEGER DEFAULT 0, worked INTEGER DEFAULT 0,
   created REAL, updated REAL
 );
+CREATE TABLE IF NOT EXISTS credentials (       -- working creds found, reused across services
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id INTEGER, host_id INTEGER, service_id INTEGER,
+  proto TEXT, username TEXT, password TEXT,
+  source TEXT, created REAL,
+  UNIQUE(run_id, proto, username, password)
+);
 """
 
 
@@ -197,6 +204,23 @@ class Store:
             "SELECT * FROM findings WHERE run_id=? ORDER BY created", (run_id,)
         ).fetchall()
         return {"hosts": out, "findings": [dict(f) for f in findings]}
+
+    # ---- credentials (found, and reused across services) ----
+
+    def add_cred(self, run_id, host_id, service_id, proto, username, password, source) -> None:
+        self.db.execute(
+            """INSERT OR IGNORE INTO credentials(run_id,host_id,service_id,proto,username,password,source,created)
+               VALUES(?,?,?,?,?,?,?,?)""",
+            (run_id, host_id, service_id, proto, username, password, source, time.time()),
+        )
+        self.db.commit()
+
+    def found_creds(self, run_id: int) -> list[tuple[str, str]]:
+        """Every working (username, password) found this run — for reuse on other services."""
+        rows = self.db.execute(
+            "SELECT DISTINCT username, password FROM credentials WHERE run_id=?", (run_id,)
+        ).fetchall()
+        return [(r["username"], r["password"]) for r in rows]
 
     def resolve_context(self, run_id: int, ip: str, port: int | None) -> tuple[int | None, int | None]:
         """Map an action's target (ip, port) to (host_id, service_id) for apply()."""
