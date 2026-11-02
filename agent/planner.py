@@ -110,6 +110,7 @@ class Planner:
         self._kb_cache: dict[int, list] = {}   # service_id -> [(tool, knowledge_id), ...]
         self._research_cls = _UNSET            # cached result of the lazy Research import
         self._exploit_decided: set[int] = set()   # service_ids the LLM/rules already chose for
+        self._assessed = False                 # LLM gave its one-time attack-surface assessment
 
     def _seen(self, sig: str) -> bool:
         if sig in self._done:
@@ -125,6 +126,29 @@ class Planner:
 
     def _seen_peek(self, sig: str) -> bool:
         return sig in self._done   # check without marking (for frontier scoring)
+
+    def _assess_once(self, state: dict) -> None:
+        """One LLM look at the discovered services: which to attack first and why. Visible
+        in the live view as a 🧠 thought. Skipped when the LLM is off."""
+        if self._assessed or self.llm is None:
+            return
+        svcs = [(h["ip"], s) for h in state["hosts"] for s in h["services"]]
+        if not svcs:
+            return
+        self._assessed = True
+        brief = "\n".join(f"{ip}:{s['port']} {s['name']} {s['product']} {s['version']}".strip()
+                          for ip, s in svcs[:25])
+        self.on_event("thought", {"msg": "Assessing the attack surface…"})
+        try:
+            txt = self.llm.chat(
+                [{"role": "system", "content": "You are an expert penetration tester. In ONE short "
+                  "sentence, name the service most likely to give a shell and why. Be specific."},
+                 {"role": "user", "content": f"Discovered services:\n{brief}\n\nAttack which first?"}],
+                max_tokens=600, timeout=90)
+        except Exception:
+            return
+        if txt:
+            self.on_event("thought", {"msg": "Plan: " + " ".join(txt.split())[:300]})
 
     # ---- attack-tree frontier: scored candidate actions for one service ----
 
@@ -244,6 +268,10 @@ class Planner:
                     and not any(h["ip"] == ip and h["services"] for h in state["hosts"]):
                 return self._mk("nmap_scan", {"target": ip, "assume_up": ip in explicit},
                                 f"Scan {ip} for open ports and versions.")
+
+        # Once services are known, let the LLM weigh in on where to attack first (visible
+        # reasoning; the frontier below still enforces prerequisites and scope).
+        self._assess_once(state)
 
         # 2-3. ATTACK-TREE FRONTIER. Instead of a fixed checklist, score every available
         #      action by how promising it is (a likely shell >> more enumeration) and pursue
