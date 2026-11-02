@@ -24,11 +24,17 @@ def _scope(tmp_path):
     return Scope.load(p)
 
 
-def test_shell_tier_always_needs_approval(tmp_path):
+def test_shell_tier_auto_only_at_high(tmp_path):
+    # Ad-hoc recon commands run autonomously at HIGH (the allowlist is recon-only and
+    # scope-locked) so the agent can chase leads; at medium/low they need approval.
+    # Exploitation always needs approval regardless of autonomy.
     s = _scope(tmp_path)                       # autonomy HIGH
     assert s.auto_allowed("low")
     assert s.auto_allowed("high")
-    assert not s.auto_allowed("shell")         # never auto, even at high
+    assert s.auto_allowed("shell")             # auto at high
+    assert not s.auto_allowed("exploit")       # never auto, even at high
+    s.autonomy = "medium"
+    assert not s.auto_allowed("shell")         # approval at medium
     s.autonomy = "low"
     assert not s.auto_allowed("shell")
 
@@ -106,6 +112,49 @@ def test_llm_shell_suggestion_rejects_no_target(tmp_path):
     # a command with no in-scope IP is refused (an ad-hoc command must name a target)
     assert p._validate_suggestion(
         {"tool": "run_command", "args": {"command": "nmap --version"}}) is None
+
+
+def test_llm_shell_suggestion_rejects_msf_run_bypass(tmp_path):
+    # Exploitation must go through the typed, approval-gated msf_exploit tool — an LLM
+    # run_command 'msf-run …' would otherwise skip the exploit approval tier.
+    p = _planner(tmp_path)
+    assert p._validate_suggestion(
+        {"tool": "run_command",
+         "args": {"command": "msf-run 10.10.10.5 exploit/multi/samba/usermap_script"}}) is None
+
+
+def _planner_with_store(tmp_path, llm):
+    from agent.store import Store
+    store = Store(tmp_path / "db.sqlite")
+    scope = _scope(tmp_path)
+    run_id = store.start_run(scope)
+    store.upsert_host(run_id, "10.10.10.5")
+    return Planner(scope, store, run_id, llm=llm)
+
+
+def test_llm_next_move_drives_a_command(tmp_path):
+    # With the mechanical frontier empty, the LLM brain's chosen command becomes the action.
+    class FakeLLM:
+        def chat_json(self, msgs, **kw):
+            return {"tool": "run_command",
+                    "args": {"command": "curl -s http://10.10.10.5/robots.txt"},
+                    "rationale": "read exposed robots.txt"}
+    p = _planner_with_store(tmp_path, FakeLLM())
+    state = {"hosts": [{"ip": "10.10.10.5", "services": []}], "findings": []}
+    act = p._llm_next_move(state)
+    assert act is not None and act["tool"] == "run_command" and act["target"] == "10.10.10.5"
+
+
+def test_llm_next_move_is_bounded(tmp_path):
+    class FakeLLM:
+        def chat_json(self, msgs, **kw):
+            return {"tool": "run_command",
+                    "args": {"command": "curl -s http://10.10.10.5/"}, "rationale": "x"}
+    p = _planner_with_store(tmp_path, FakeLLM())
+    state = {"hosts": [{"ip": "10.10.10.5", "services": []}], "findings": []}
+    for _ in range(12):
+        p._llm_next_move(state)
+    assert p._llm_next_move(state) is None   # bound reached -> stops driving
 
 
 if __name__ == "__main__":

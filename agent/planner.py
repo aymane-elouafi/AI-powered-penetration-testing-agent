@@ -106,7 +106,7 @@ class Planner:
         self.llm = llm
         self.on_event = on_event or (lambda kind, data: None)   # to stream the LLM's reasoning
         self._done: set[str] = set()      # signatures of actions already proposed
-        self._llm_suggestions = 0
+        self._llm_moves = 0               # bounded count of LLM-driven next-moves
         self._kb_cache: dict[int, list] = {}   # service_id -> [(tool, knowledge_id), ...]
         self._research_cls = _UNSET            # cached result of the lazy Research import
         self._exploit_decided: set[int] = set()   # service_ids the LLM/rules already chose for
@@ -327,9 +327,16 @@ class Planner:
             self._proposed.add(canon)
             return action
 
-        # Nothing left on the frontier. (No generic LLM "suggest a random tool" step — it
-        # produced duplicate and wrong-service actions; the frontier + the exploit advisor
-        # are where the LLM adds value.)
+        # Frontier exhausted -> hand the wheel to the LLM pentester brain: reason over the
+        # FULL picture and chase the next lead (read a file, follow a path, reuse a cred, go
+        # for an exploit). Scope-locked + globally deduped; bounded so it can't loop.
+        action = self._llm_next_move(state)
+        if action is not None:
+            canon = self._canon(action)
+            if canon not in self._proposed:
+                self._proposed.add(canon)
+                return action
+
         self._mark_enumerated(state)
         return None
 
@@ -339,8 +346,9 @@ class Planner:
         regardless of which code path generated it."""
         a = action.get("args", {})
         return "|".join(str(x) for x in (
-            action["tool"], a.get("target", ""), a.get("port", ""), a.get("query", ""),
-            a.get("module", ""), a.get("proto", ""), a.get("scripts", ""), a.get("users", ""),
+            action["tool"], a.get("target", action.get("target", "")), a.get("port", ""),
+            a.get("query", ""), a.get("module", ""), a.get("proto", ""), a.get("scripts", ""),
+            a.get("users", ""), a.get("command", ""),
         ))
 
     def _mark_enumerated(self, state) -> None:
@@ -507,33 +515,51 @@ class Planner:
                          "payload": chosen.get("payload", ""), "lport": chosen.get("lport", 4444)},
                         why.strip(), source=src)
 
-    def _ask_llm(self, state) -> dict | None:
-        if self.llm is None or self._llm_suggestions >= 3:
+    def _llm_next_move(self, state) -> dict | None:
+        """The pentester brain. Once the mechanical frontier is exhausted, the LLM looks at
+        EVERYTHING known — services, findings, creds, usernames, what's already been done —
+        and decides the single next move a human pentester would make: chase a lead, read an
+        exposed file, follow a web path, reuse a found credential, enumerate deeper, or go for
+        an exploit. It may pick any typed tool, or run_command for anything they don't cover.
+        Every move is scope-locked + deduped; run_command (medium/low) and msf_exploit always
+        go through operator approval. Bounded so a weak model can't loop forever."""
+        if self.llm is None or self._llm_moves >= 12:
             return None
-        self._llm_suggestions += 1
+        self._llm_moves += 1
+        done = sorted(self._proposed)[-40:]
         sys = (
-            "You are a recon assistant on an AUTHORIZED lab engagement. "
-            "Suggest at most ONE more enumeration step, chosen ONLY from the tool list. "
-            "For a case the typed tools don't cover you may use run_command with a single "
-            "command line that uses one of the allowed binaries — it will require operator "
-            "approval. No pipes, redirects, or shell operators; put only in-scope IPs in it. "
-            "Reply with JSON: {\"tool\":name,\"args\":{...},\"rationale\":\"...\"} or {\"stop\":true}. "
-            "Never suggest exploitation or running an exploit. Do not invent tools or targets."
+            "You are an expert penetration tester on an AUTHORIZED lab engagement, working "
+            "toward a shell. Think like a human: chain what you already know into the next "
+            "concrete action. Reuse any credentials or usernames found across every service. "
+            "Read exposed files, follow interesting web paths, enumerate a promising service "
+            "deeper, or run an exploit when a service looks vulnerable.\n"
+            "Choose the SINGLE most useful next action, from the tool list OR a run_command "
+            "with one allowed binary (use run_command for anything the typed tools don't "
+            "cover — e.g. curl a path, smbclient a share, show a mount). "
+            "No pipes, redirects or shell operators; put only in-scope IPs in it. "
+            "Do NOT repeat anything under ALREADY DONE. Do not invent tools or targets.\n"
+            "Reply with JSON only: {\"tool\":name,\"args\":{...},\"rationale\":\"one sentence\"} "
+            "or {\"stop\":true} when there is genuinely nothing useful left to try."
         )
         user = (
-            f"Tools:\n{catalogue_text(self.scope)}\n\n"
-            f"Allowed binaries for run_command: {', '.join(sorted(ALLOWED_BINARIES))}\n\n"
-            f"Current findings (summarised):\n{self._state_brief(state)}\n\n"
-            "What single step would most likely reveal something new? JSON only."
+            f"{self._memory_brief(state)}\n\n"
+            f"TOOLS:\n{catalogue_text(self.scope)}\n\n"
+            f"run_command allowed binaries: {', '.join(sorted(ALLOWED_BINARIES))}\n\n"
+            f"ALREADY DONE (do not repeat):\n" + ("\n".join(f"  {d}" for d in done) or "  (nothing)") +
+            "\n\nWhat is the single best next action? JSON only."
         )
+        self.on_event("thought", {"msg": "Thinking about the next move like a pentester…"})
         try:
             obj = self.llm.chat_json([{"role": "system", "content": sys},
-                                      {"role": "user", "content": user}], max_tokens=700)
+                                      {"role": "user", "content": user}], max_tokens=800, timeout=120)
         except Exception:
             return None
         if not obj or obj.get("stop"):
             return None
-        return self._validate_suggestion(obj)
+        action = self._validate_suggestion(obj)
+        if action:
+            self.on_event("thought", {"msg": "Next move: " + action.get("rationale", action["tool"])[:200]})
+        return action
 
     def _validate_suggestion(self, obj) -> dict | None:
         tool = obj.get("tool")
@@ -553,6 +579,10 @@ class Planner:
                 validate_argv(self.scope, argv)
             except (SandboxError, ScopeError, KeyError, TypeError):
                 return None
+            # Exploitation must go through the typed, approval-gated path, never a raw
+            # command — otherwise an LLM run_command 'msf-run …' would skip the exploit tier.
+            if argv and argv[0].rsplit("/", 1)[-1] in ("msf-run",):
+                return None
             ips = [ip for a in argv for ip in extract_ips(a)]
             if not ips:          # an ad-hoc command must name an in-scope target
                 return None
@@ -566,22 +596,13 @@ class Planner:
         target = str(args.get("target", ""))
         if "target" in t.params and not self.scope.contains(target):
             return None
+        # Keep only args this tool actually declares — a weak model often adds junk params
+        # (e.g. nmap_scan with a 'scripts' key) that would reach build() and break it.
+        args = {k: v for k, v in args.items() if k in t.params}
         sig = f"llm:{tool}:{sorted(args.items())}"
         if self._seen(sig):
             return None
         return self._mk(tool, args, (obj.get("rationale") or "LLM-suggested step")[:200], source="llm")
-
-    @staticmethod
-    def _state_brief(state) -> str:
-        lines = []
-        for h in state["hosts"]:
-            svcs = ", ".join(
-                f"{s['port']}/{s['name']} {s['product']} {s['version']}".strip() for s in h["services"]
-            ) or "no open ports yet"
-            lines.append(f"{h['ip']}: {svcs}")
-        for f in state["findings"][-15:]:
-            lines.append(f"  * [{f['severity']}] {f['title']}")
-        return "\n".join(lines) or "nothing yet"
 
     def _mk(self, tool, args, rationale, source="rule") -> dict:
         t = TOOLS[tool]

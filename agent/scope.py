@@ -85,9 +85,12 @@ class Scope:
         """Whether a tool of this tier may run without asking the human."""
         tier = tier.lower()
         if tier == "exploit":
-            return False  # never, regardless of autonomy
+            return False  # never, regardless of autonomy — always the approval button
         if tier == "shell":
-            return False  # ad-hoc commands ALWAYS go through the approval queue
+            # Ad-hoc recon commands (the allowlist is recon-only, scope-locked, no
+            # metachars) run autonomously at HIGH so the agent can chase leads like a
+            # pentester; at medium/low they still go through the approval queue.
+            return self.autonomy == "high"
         if tier not in AUTONOMY_ORDER:
             return False
         return AUTONOMY_ORDER[tier] <= AUTONOMY_ORDER[self.autonomy]
