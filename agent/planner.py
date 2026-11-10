@@ -687,7 +687,12 @@ class Planner:
         """Build the next exploit attempt for a hypothesis, climbing a ladder of payloads and
         exploit targets across calls. Returns None when the ladder for this module is spent."""
         info = hyp["meta"].get("info") or {}
-        reverse_ok = not self.scope.raw.get("host_network", False) or bool(self.scope.raw.get("reverse_ok", True))
+        # The sandbox container firewalls INPUT to policy DROP, so a reverse-shell callback from
+        # the target is blocked and never lands — a BIND shell (we connect OUT to the target,
+        # which the firewall allows for in-scope IPs) is what actually works here, which is why
+        # the curated exploits all use bind. Prefer bind by default; only use reverse if the
+        # scope opts in (e.g. a VPN/routed engagement where the callback can reach us).
+        reverse_ok = bool(self.scope.raw.get("reverse_ok", False))
         payloads = [hyp["meta"].get("payload_hint")] if hyp["meta"].get("payload_hint") else []
         payloads += [p for p in hypotheses.payload_ladder(info.get("platform", ""), info.get("arch", ""),
                                                           reverse_ok, hyp["ref"]) if p not in payloads]
