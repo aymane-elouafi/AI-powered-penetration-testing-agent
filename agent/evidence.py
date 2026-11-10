@@ -323,6 +323,21 @@ def _x_msf_search(args, out):
     return [], _digest(rows or ["no modules matched"], 30)
 
 
+def _x_msf_info(args, out):
+    """Parse `info` blocks into one fact per module carrying its affected-version text,
+    platform, arch and targets — so the planner can score which module fits the target."""
+    import json as _json
+    from . import hypotheses
+    facts, lines = [], []
+    for mod, info in hypotheses.parse_msf_info(out).items():
+        facts.append(_fact("exploit_info", mod, info.get("name", mod), None, 1.0,
+                           _json.dumps(info)))
+        lines.append(f"{mod}: {info.get('name', '')} [{info.get('platform', '')}/{info.get('arch', '')}]")
+        if info.get("description"):
+            lines.append("  " + info["description"][:160])
+    return facts, _digest(lines or ["no module info"], 30)
+
+
 def _x_generic(args, out):
     port = args.get("port")
     clean = _ANSI.sub("", out)
@@ -342,7 +357,7 @@ _EXTRACTORS = {
     "http_fingerprint": _x_whatweb, "http_dirs": _x_ffuf, "nikto": _x_nikto,
     "nuclei_scan": _x_nuclei, "smb_enum": _x_smb, "smb_shares": _x_smb, "smb_ls": _x_generic,
     "http_get": _x_http_get, "searchsploit": _x_searchsploit, "msf_search": _x_msf_search,
-    "nfs_exports": _x_nfs,
+    "msf_info": _x_msf_info, "nfs_exports": _x_nfs,
 }
 
 

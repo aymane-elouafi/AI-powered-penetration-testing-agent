@@ -13,7 +13,7 @@ import ipaddress
 import json
 import re
 
-from . import advisor, creds, services
+from . import advisor, creds, evidence, hypotheses, services
 from .exploits import match_exploit
 from .sandbox import ALLOWED_BINARIES, SandboxError, validate_argv
 from .scope import ScopeError, extract_ips
@@ -205,18 +205,17 @@ class Planner:
         the action (or None if it turns out to be already done)."""
         items: list[tuple[float, object]] = []
 
-        # Exploit path — the goal. A CURATED exact-version match (highest confidence) may be
-        # pursued immediately; anything discovered from a keyword search waits until the
-        # service has been identified/enumerated, so the agent stops firing a blind exploit
-        # at step 3 before it even knows the version (the run-21 mistake).
-        if self.scope.raw.get("exploit", True) and svc["id"] not in self._exploit_decided:
+        # Exploit path — the goal. The unified exploit driver (_exploit_decision) decides the
+        # right step itself: search for modules, read their info, or fire the best-fitting one.
+        # A CURATED exact-version match may be pursued immediately (highest confidence);
+        # otherwise we wait until the service is identified/enumerated, so the agent never
+        # fires a blind exploit at step 3 before it knows the version (the run-21 mistake).
+        if self.scope.raw.get("exploit", True):
             curated = match_exploit(svc.get("product", ""), svc.get("version", ""), svc.get("port"))
-            if curated:
-                items.append((_P_EXPLOIT, lambda h=host, s=svc: self._exploit_decision(h, s, state)))
-            elif svc["enumerated"] and self._has_candidate(svc, state):
-                items.append((_P_EXPLOIT, lambda h=host, s=svc: self._exploit_decision(h, s, state)))
-            elif svc["enumerated"] and msf_keyword(svc) and not self._seen_peek(f"msfsearch:{msf_keyword(svc)}"):
-                items.append((_P_EXPLOIT_SEARCH, lambda h=host, s=svc: self._exploit_decision(h, s, state)))
+            ready = bool(curated) or (svc["enumerated"] and self._has_candidate(svc, state))
+            if curated or (svc["enumerated"] and (msf_keyword(svc) or self._svc_components(svc))):
+                promise = _P_EXPLOIT if ready else _P_EXPLOIT_SEARCH
+                items.append((promise, lambda h=host, s=svc: self._exploit_decision(h, s, state)))
 
         # Enumeration — fill out the service while higher-value paths aren't available.
         if not svc["enumerated"]:
@@ -485,69 +484,167 @@ class Planner:
         except Exception:
             return ""
 
-    def _exploit_decision(self, host: dict, svc: dict, state: dict) -> dict | None:
-        """Choose how to exploit one service: gather candidate Metasploit modules, let the
-        LLM research + pick the best (or decline), and propose it (approval-gated). Searches
-        Metasploit first when nothing is known. Decides at most once per service."""
-        sid = svc["id"]
+    # ---- exploit reasoning: search -> read module info -> fit to version -> try, with a ladder ----
 
-        # Gather candidates: the curated map, plus anything the Metasploit search found.
-        cands: list[dict] = []
-        e = match_exploit(svc["product"], svc["version"], svc["port"])
+    _EXPLOIT_BUDGET = 4   # distinct exploit attempts per service before moving on
+
+    def _svc_components(self, svc: dict) -> list[tuple[str, str]]:
+        """(product, version) pairs for a service, from the evidence facts on its port plus
+        nmap's own banner — the things we can look an exploit up by."""
+        out, seen = [], set()
+        for f in self.store.facts(self.run_id, "version"):
+            if f["port"] == svc["port"]:
+                pair = (f["key"], f["value"])
+                if pair not in seen:
+                    seen.add(pair)
+                    out.append(pair)
+        for key, ver in evidence.components(f"{svc.get('product', '')} {svc.get('version', '')}"):
+            if (key, ver) not in seen:
+                seen.add((key, ver))
+                out.append((key, ver))
+        if not out:
+            pk = evidence.product_key(f"{svc.get('product', '')} {svc.get('name', '')}") or msf_keyword(svc)
+            if pk:
+                out.append((pk, svc.get("version", "") or ""))
+        return out
+
+    def _svc_os(self, svc: dict) -> str | None:
+        for f in self.store.facts(self.run_id, "os"):
+            if f["value"] in ("linux", "windows"):
+                return f["value"]
+        for f in self.store.facts(self.run_id, "os"):
+            v = f["value"].lower()
+            if "window" in v:
+                return "windows"
+            if any(k in v for k in ("linux", "unix", "red", "debian", "ubuntu")):
+                return "linux"
+        return None
+
+    def _candidate_modules(self, svc: dict, state: dict) -> dict:
+        """module -> {rank, source, payload, lport} from the curated map + msf_search results."""
+        cands: dict[str, dict] = {}
+        e = match_exploit(svc.get("product", ""), svc.get("version", ""), svc.get("port"))
         if e:
-            cands.append({"module": e["module"], "payload": e.get("payload", ""),
-                          "lport": e["lport"], "rank": "curated", "source": "curated map"})
+            cands[e["module"]] = {"rank": "curated", "source": "curated", "payload": e.get("payload", ""),
+                                  "lport": e["lport"]}
         for f in state["findings"]:
-            if f["kind"] == "exploit-candidate" and f["service_id"] == sid:
+            if f["kind"] == "exploit-candidate" and f["service_id"] == svc["id"]:
                 for r in json.loads(f["refs"] or "[]"):
-                    cands.append({"module": r["id"], "payload": "", "lport": 4455,
-                                  "rank": r.get("rank", "?"), "source": "metasploit search"})
-        seen, uniq = set(), []
-        for c in cands:
-            if c["module"] not in seen:
-                seen.add(c["module"])
-                uniq.append(c)
-        cands = uniq
+                    cands.setdefault(r["id"], {"rank": r.get("rank", "?"), "source": "msf-search",
+                                               "payload": "", "lport": 4455})
+        return cands
 
-        # Nothing known yet -> search Metasploit to discover a module.
+    def _exploit_decision(self, host: dict, svc: dict, state: dict) -> dict | None:
+        """Drive one service toward a shell like a pentester: search for exploit modules,
+        READ their info, score each against the target's actual version (agent/hypotheses.py),
+        try the best-fitting one, and on failure climb a payload/target/module ladder instead
+        of giving up after one shot. Every attempt is approval-gated."""
+        sid = svc["id"]
+        host_id = self.store.resolve_context(self.run_id, host["ip"], None)[0]
+        if any(f["kind"] == "exploit-confirmed" and f["service_id"] == sid for f in state["findings"]):
+            for h in self.store.hypotheses(self.run_id):
+                if h["service_id"] == sid and h["status"] == "testing":
+                    self.store.update_hypothesis(h["id"], status="confirmed")
+            return None   # already in — nothing more to do on this service
+
+        components = self._svc_components(svc)
+        os_name = self._svc_os(svc)
+        cands = self._candidate_modules(svc, state)
+        has_curated = any(m["source"] == "curated" for m in cands.values())
+
+        # 1. DISCOVERY — only when we have no usable module yet. A curated exact-version match
+        #    is trusted directly, so we skip searching for it.
+        if not has_curated and self.scope.raw.get("exploit_search", True):
+            for key, _ver in components:
+                if key in hypotheses.BROAD:
+                    continue
+                if not self._seen_peek(f"msfsearch:{key}"):
+                    self._seen(f"msfsearch:{key}")
+                    return self._mk("msf_search", {"query": key},
+                                    f"Search Metasploit for exploits matching {key} on {host['ip']}:{svc['port']}.")
+            cands = self._candidate_modules(svc, state)
         if not cands:
-            if self.scope.raw.get("exploit_search", True):
-                kw = msf_keyword(svc)
-                if kw and not self._seen(f"msfsearch:{kw}"):
-                    return self._mk("msf_search",
-                                    {"query": kw, "target": host["ip"], "port": svc["port"]},
-                                    f"Search Metasploit for an exploit matching {svc['name']} ({kw}).")
-            return None
+            return None   # searched, nothing to try
 
-        if sid in self._exploit_decided:
-            return None
+        # 2. READ MODULE INFO — judge version fit for DISCOVERED modules (curated needs none).
+        info_facts = {f["key"]: json.loads(f["detail"] or "{}")
+                      for f in self.store.facts(self.run_id, "exploit_info")}
+        need = [m for m, c in cands.items()
+                if m.startswith("exploit/") and m not in info_facts and c["source"] != "curated"]
+        if need and not self._seen_peek(f"msfinfo:{sid}:{len(info_facts)}"):
+            self._seen(f"msfinfo:{sid}:{len(info_facts)}")
+            return self._mk("msf_info", {"modules": ",".join(sorted(need)[:8])},
+                            f"Read module details to see which exploit fits {svc['name']} on {host['ip']}:{svc['port']}.")
 
-        chosen, rationale, src = cands[0], None, "rule"
-        if self.llm is not None:
-            self.on_event("thought", {"msg": f"Reasoning about how to exploit {svc['name']} "
-                                              f"on {host['ip']}:{svc['port']}…"})
-            notes = self._exploit_notes(svc.get("product", ""), svc.get("version", ""))
-            pick = advisor.pick_exploit(self.llm, svc, cands, notes)
-            if pick and pick.get("proceed") is False:
-                self._exploit_decided.add(sid)
-                self.on_event("thought", {"msg": f"LLM: skip {svc['name']} — {pick.get('rationale', '')}"})
-                return None
-            if pick and pick.get("proceed"):
-                chosen = next((c for c in cands if c["module"] == pick["module"]), chosen)
-                if pick.get("payload"):
-                    chosen = {**chosen, "payload": pick["payload"]}
-                rationale, src = pick.get("rationale"), "llm"
-                self.on_event("thought", {"msg": f"LLM chose {chosen['module']}: {rationale}"})
-
-        self._exploit_decided.add(sid)
-        if self._seen(f"exploit:{sid}:{chosen['module']}"):
+        # 3. SCORE every candidate against the real version, and store the ranked hypotheses.
+        scored = []
+        for mod, meta in cands.items():
+            if not hypotheses.platform_ok(mod, os_name):
+                continue
+            info = info_facts.get(mod)
+            best = (0.0, None, "")
+            for key, ver in components or [(evidence.product_key(mod) or "", "")]:
+                s = hypotheses.score_module({"module": mod, "rank": meta["rank"], "title": mod},
+                                            key, ver, info)
+                if s[0] > best[0]:
+                    best = s
+            if meta["source"] == "curated":
+                best = (max(best[0], 0.98), best[1] if best[1] is not None else 1.0, "curated exact-version match")
+            scored.append((best[0], best[1], mod, best[2], meta))
+        scored.sort(key=lambda x: -x[0])
+        if not scored:
             return None
-        why = ((rationale + " ") if rationale else "") + \
-              f"Run {chosen['module']} against {host['ip']}:{svc['port']} (approval required)."
-        return self._mk("msf_exploit",
-                        {"target": host["ip"], "module": chosen["module"],
-                         "payload": chosen.get("payload", ""), "lport": chosen.get("lport", 4444)},
-                        why.strip(), source=src)
+        for score, fit, mod, why, meta in scored:
+            hid = self.store.upsert_hypothesis(
+                self.run_id, host_id, sid, "curated" if meta["source"] == "curated" else "msf",
+                mod, f"{mod} vs {svc['name']} {svc.get('version', '')}".strip(), why, round(score, 3),
+                meta={"rank": meta["rank"], "fit": fit, "lport": meta.get("lport", 4444),
+                      "payload_hint": meta.get("payload", ""), "info": info_facts.get(mod, {})})
+            scored[scored.index((score, fit, mod, why, meta))] = (score, fit, mod, why, {**meta, "hid": hid})
+
+        # 4. PICK the best hypothesis that still has ladder left, and propose its next attempt.
+        for score, fit, mod, why, meta in scored:
+            if fit == 0.0 and meta["source"] != "curated":
+                continue   # version explicitly outside this exploit — skip it
+            hyp = next((h for h in self.store.hypotheses(self.run_id) if h["ref"] == mod and h["service_id"] == sid), None)
+            if hyp is None or hyp["status"] in ("failed", "rejected", "confirmed"):
+                continue
+            action = self._exploit_attempt(host, svc, hyp, os_name)
+            if action is not None:
+                return action
+        return None
+
+    def _exploit_attempt(self, host: dict, svc: dict, hyp: dict, os_name: str | None) -> dict | None:
+        """Build the next exploit attempt for a hypothesis, climbing a ladder of payloads and
+        exploit targets across calls. Returns None when the ladder for this module is spent."""
+        info = hyp["meta"].get("info") or {}
+        reverse_ok = not self.scope.raw.get("host_network", False) or bool(self.scope.raw.get("reverse_ok", True))
+        payloads = [hyp["meta"].get("payload_hint")] if hyp["meta"].get("payload_hint") else []
+        payloads += [p for p in hypotheses.payload_ladder(info.get("platform", ""), info.get("arch", ""),
+                                                          reverse_ok, hyp["ref"]) if p not in payloads]
+        ntargets = max(1, len(info.get("targets", []) or [1]))
+        ladder = [(p, t) for p in (payloads or [""]) for t in range(ntargets)][: self._EXPLOIT_BUDGET]
+
+        tried = set(tuple(x) for x in hyp["meta"].get("tried", []))
+        for payload, tidx in ladder:
+            if (payload, tidx) in tried:
+                continue
+            lport = int(hyp["meta"].get("lport", 4444)) + len(tried)
+            meta = {**hyp["meta"], "tried": [list(x) for x in tried | {(payload, tidx)}]}
+            self.store.update_hypothesis(hyp["id"], status="testing", attempts=hyp["attempts"] + 1, meta=meta)
+            args = {"target": host["ip"], "module": hyp["ref"], "payload": payload,
+                    "lport": lport}
+            if ntargets > 1:
+                args["tidx"] = tidx
+            why = (f"{hyp['evidence']}. Try {hyp['ref']}"
+                   + (f" ({payload})" if payload else "")
+                   + (f" target {tidx}" if ntargets > 1 else "")
+                   + f" on {host['ip']}:{svc['port']} (approval required).")
+            self.on_event("thought", {"msg": f"Exploit plan: {hyp['ref']} — {hyp['evidence']} "
+                                             f"(fit {hyp['meta'].get('fit')}, score {hyp['score']})"})
+            return self._mk("msf_exploit", args, why, source="hypothesis")
+        self.store.update_hypothesis(hyp["id"], status="failed", last_failure="ladder exhausted")
+        return None
 
     def _llm_next_move(self, state) -> dict | None:
         """The pentester brain. Once the mechanical frontier is exhausted, the LLM looks at
