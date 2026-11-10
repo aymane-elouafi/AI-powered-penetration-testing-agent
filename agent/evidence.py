@@ -330,8 +330,11 @@ def _x_msf_info(args, out):
     from . import hypotheses
     facts, lines = [], []
     for mod, info in hypotheses.parse_msf_info(out).items():
-        facts.append(_fact("exploit_info", mod, info.get("name", mod), None, 1.0,
-                           _json.dumps(info)))
+        info = {**info, "description": (info.get("description") or "")[:400]}
+        # Build the fact directly (NOT via _fact, which caps detail at 300 chars and would
+        # truncate this JSON mid-string, making it unparseable and crashing the planner).
+        facts.append({"kind": "exploit_info", "key": mod[:120], "value": info.get("name", mod)[:240],
+                      "port": None, "conf": 1.0, "detail": _json.dumps(info)})
         lines.append(f"{mod}: {info.get('name', '')} [{info.get('platform', '')}/{info.get('arch', '')}]")
         if info.get("description"):
             lines.append("  " + info["description"][:160])

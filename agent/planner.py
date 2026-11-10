@@ -632,8 +632,12 @@ class Planner:
             return None   # searched, nothing to try
 
         # 2. READ MODULE INFO — judge version fit for DISCOVERED modules (curated needs none).
-        info_facts = {f["key"]: json.loads(f["detail"] or "{}")
-                      for f in self.store.facts(self.run_id, "exploit_info")}
+        info_facts = {}
+        for f in self.store.facts(self.run_id, "exploit_info"):
+            try:
+                info_facts[f["key"]] = json.loads(f["detail"] or "{}")
+            except (json.JSONDecodeError, TypeError):
+                info_facts[f["key"]] = {}   # a malformed fact must never crash the run
         need = [m for m, c in cands.items()
                 if m.startswith("exploit/") and m not in info_facts and c["source"] != "curated"]
         if need and not self._seen_peek(f"msfinfo:{sid}:{len(info_facts)}"):
