@@ -10,7 +10,7 @@ from __future__ import annotations
 import time
 from typing import Callable
 
-from . import attack, container, evidence
+from . import attack, container, doctor, evidence
 from .llm import LLM
 from .planner import Planner
 from .report import write_report
@@ -88,7 +88,8 @@ class Engine:
         )
         self.on_event("step", {"step": step, "tool": tool, "target": action["target"],
                                "decision": decision, "rationale": action["rationale"],
-                               "source": action["source"], "attck": attack.technique(tool)})
+                               "source": action["source"], "attck": attack.technique(tool),
+                               "phase": action.get("phase", "")})
         if decision == "denied":
             self.store.finish_action(action_id, "error", summary="denied by operator")
             return
@@ -120,6 +121,23 @@ class Engine:
             self.store.finish_action(action_id, "blocked", summary=str(e))
             self.on_event("blocked", {"step": step, "tool": tool, "reason": str(e)})
             return
+
+        # Command doctor: if the tool errored on a fixable problem (old SMB1/TLS, wrong
+        # scheme), repair the command once and re-run — like a human noticing the error.
+        if result["status"] == "error":
+            fixed = doctor.repair(argv, result["output"])
+            if fixed is not None:
+                fixed_cmd = " ".join(fixed)
+                self.on_event("thought", {"msg": f"Command failed; retrying with a fix: {fixed_cmd}"})
+                self.store.set_command(action_id, fixed_cmd)
+                self.on_event("cmd_start", {"step": step, "tool": tool, "command": fixed_cmd})
+                try:
+                    result = sandbox.run(fixed, action_id, on_output=_on_output)
+                    argv = fixed
+                except (SandboxError, ScopeError) as e:
+                    self.store.finish_action(action_id, "blocked", summary=str(e))
+                    self.on_event("blocked", {"step": step, "tool": tool, "reason": str(e)})
+                    return
 
         # Record raw result, then parse into findings.
         self.store.finish_action(action_id, result["status"], result["artifact"],

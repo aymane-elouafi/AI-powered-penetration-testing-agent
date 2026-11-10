@@ -13,7 +13,7 @@ import ipaddress
 import json
 import re
 
-from . import advisor, creds, evidence, hypotheses, services
+from . import advisor, creds, evidence, hypotheses, playbooks, services
 from .exploits import match_exploit
 from .sandbox import ALLOWED_BINARIES, SandboxError, validate_argv
 from .scope import ScopeError, extract_ips
@@ -59,6 +59,7 @@ _P_EXPLOIT = 1.0          # a service with a known/discovered exploit module (th
 _P_EXPLOIT_SEARCH = 0.78  # a vuln-keyword service to search Metasploit for
 _P_CREDS = 0.7            # test default/known creds on an auth service (a cred ~ a shell)
 _P_ENUM = {"web": 0.6, "smb": 0.6, "dns": 0.5, "ftp": 0.5, "other": 0.35}
+_P_FOLLOWUP = 0.55       # chase a discovered lead (read a page, list a share)
 _P_SPLOIT = 0.4
 
 _WORD = re.compile(r"[A-Za-z]{3,}")
@@ -235,7 +236,57 @@ class Planner:
         if q and not self._seen_peek(f"sploit:{q.lower()}"):
             items.append((_P_SPLOIT, lambda qq=q: self._mk_sploit(qq)))
 
+        # Follow-ups — chase the leads the evidence turned up (look at a discovered page, list
+        # a share). This is the deterministic half of "work like a pentester": act on what you
+        # found, without waiting on the slow LLM.
+        items += self._followups(host, svc)
+
         return items
+
+    # Interesting path names worth fetching first (admin surfaces, source, config, uploads).
+    _HOT_PATH = re.compile(r"admin|login|config|phpinfo|\.git|backup|upload|dashboard|console|"
+                           r"test|cgi|setup|install|db|sql|robots|\.bak|\.txt|\.php|secret|private", re.I)
+
+    def _followups(self, host: dict, svc: dict) -> list[tuple[float, object]]:
+        """Turn discovered facts into next actions: fetch an interesting web path, list an SMB
+        share. Bounded per service so a big wordlist hit doesn't flood the queue."""
+        items: list[tuple[float, object]] = []
+        fam = services.family(svc)
+        if fam == "web":
+            seen_paths, n = set(), 0
+            for f in self.store.facts(self.run_id, "path"):
+                if f["port"] != svc["port"]:
+                    continue
+                path = f["value"]
+                if path in seen_paths or not self._HOT_PATH.search(path):
+                    continue
+                seen_paths.add(path)
+                if self._seen_peek(f"get:{svc['port']}:{path}"):
+                    continue
+                n += 1
+                if n > 6:
+                    break
+                tls = services.is_tls(svc)
+                items.append((_P_FOLLOWUP, lambda h=host, s=svc, p=path, t=tls: self._mk_http_get(h, s, p, t)))
+        elif fam == "smb":
+            for f in self.store.facts(self.run_id, "share"):
+                share = f["key"]
+                if share.upper() in ("IPC$", "PRINT$", "ADMIN$") or self._seen_peek(f"smbls:{share}"):
+                    continue
+                items.append((_P_FOLLOWUP, lambda h=host, sh=share: self._mk_smb_ls(h, sh)))
+        return items
+
+    def _mk_http_get(self, host: dict, svc: dict, path: str, tls: bool) -> dict | None:
+        if self._seen(f"get:{svc['port']}:{path}"):
+            return None
+        return self._mk("http_get", {"target": host["ip"], "port": svc["port"], "path": path, "tls": tls},
+                        f"Fetch {path} on {host['ip']}:{svc['port']} — a discovered page worth reading.")
+
+    def _mk_smb_ls(self, host: dict, share: str) -> dict | None:
+        if self._seen(f"smbls:{share}"):
+            return None
+        return self._mk("smb_ls", {"target": host["ip"], "share": share},
+                        f"List the '{share}' SMB share on {host['ip']}.")
 
     def _mk_cred_spray(self, host: dict, svc: dict, proto: str) -> dict | None:
         found = self.store.found_creds(self.run_id)
@@ -740,5 +791,5 @@ class Planner:
         return {
             "tool": tool, "args": args, "tier": t.tier,
             "target": str(args.get("target", args.get("query", ""))),
-            "rationale": rationale, "source": source,
+            "rationale": rationale, "source": source, "phase": playbooks.phase_of(tool),
         }
