@@ -213,8 +213,9 @@ class Planner:
         # fires a blind exploit at step 3 before it knows the version (the run-21 mistake).
         if self.scope.raw.get("exploit", True):
             curated = match_exploit(svc.get("product", ""), svc.get("version", ""), svc.get("port"))
-            ready = bool(curated) or (svc["enumerated"] and self._has_candidate(svc, state))
-            if curated or (svc["enumerated"] and (msf_keyword(svc) or self._svc_components(svc))):
+            enum_done = self._is_enumerated(svc)
+            ready = bool(curated) or (enum_done and self._has_candidate(svc, state))
+            if curated or (enum_done and (msf_keyword(svc) or self._svc_components(svc))):
                 promise = _P_EXPLOIT if ready else _P_EXPLOIT_SEARCH
                 items.append((promise, lambda h=host, s=svc: self._exploit_decision(h, s, state)))
 
@@ -433,16 +434,22 @@ class Planner:
             a.get("users", ""), a.get("command", ""),
         ))
 
+    def _is_enumerated(self, svc) -> bool:
+        """Has this service's enumeration been exhausted? Computed LIVE from the steps already
+        proposed, not just the DB flag — the DB flag is only written at the end of a run, so
+        gating the exploit path on it alone meant the exploit never fired mid-run (every service
+        looked un-enumerated until there was nothing left to do, and the engine then stopped)."""
+        if svc["enumerated"]:
+            return True
+        steps = self._enum_steps(svc)
+        if not steps:
+            return True
+        return all(f"enum:{svc['id']}:{t}" in self._done for t, _, _ in steps)
+
     def _mark_enumerated(self, state) -> None:
         for host in state["hosts"]:
             for svc in host["services"]:
-                if svc["enumerated"]:
-                    continue
-                steps = self._enum_steps(svc)   # rule-based + KB-learned, same as section 2
-                if not steps:   # nothing to enumerate for this service type
-                    self.store.mark_enumerated(svc["id"])
-                    continue
-                if all(f"enum:{svc['id']}:{t}" in self._done for t, _, _ in steps):
+                if not svc["enumerated"] and self._is_enumerated(svc):
                     self.store.mark_enumerated(svc["id"])
 
     # ---- enumeration steps: rule-based + learned knowledge base ----
@@ -543,8 +550,12 @@ class Planner:
         """(product, version) pairs for a service, from the evidence facts on its port plus
         nmap's own banner — the things we can look an exploit up by."""
         out, seen = [], set()
+        svc_text = f"{svc.get('product', '')} {svc.get('name', '')}".lower()
         for f in self.store.facts(self.run_id, "version"):
-            if f["port"] == svc["port"]:
+            # version facts on this port, PLUS host-level ones (port 0 — e.g. enum4linux, which
+            # has no port arg) whose component names this service, so a Samba version harvested
+            # from enum4linux still reaches the Samba service for fit scoring.
+            if f["port"] == svc["port"] or (f["port"] in (0, None) and f["key"].lower() in svc_text):
                 pair = (f["key"], f["value"])
                 if pair not in seen:
                     seen.add(pair)
