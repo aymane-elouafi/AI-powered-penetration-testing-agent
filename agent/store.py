@@ -71,6 +71,25 @@ CREATE TABLE IF NOT EXISTS usernames (         -- usernames harvested, tried aga
   run_id INTEGER, username TEXT, source TEXT,
   UNIQUE(run_id, username)
 );
+CREATE TABLE IF NOT EXISTS facts (             -- typed evidence extracted from tool output
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id INTEGER, host_id INTEGER, port INTEGER,
+  kind TEXT, key TEXT, value TEXT,       -- version|vuln_hint|path|user|share|os|anon|tech|form|title
+  conf REAL, detail TEXT, action_id INTEGER, created REAL,
+  UNIQUE(run_id, host_id, port, kind, key, value)
+);
+CREATE TABLE IF NOT EXISTS hypotheses (        -- ways in the agent believes may work, and how they went
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id INTEGER, host_id INTEGER, service_id INTEGER,
+  kind TEXT,                             -- msf | edb | curated
+  ref TEXT,                              -- module path or EDB id
+  title TEXT, evidence TEXT,
+  score REAL, status TEXT,               -- open|testing|failed|confirmed|rejected|manual
+  attempts INTEGER DEFAULT 0, last_failure TEXT,
+  meta TEXT,                             -- JSON: rank, platform, arch, payloads, lport
+  created REAL, updated REAL,
+  UNIQUE(run_id, service_id, ref)
+);
 """
 
 
@@ -79,12 +98,88 @@ class Store:
         self.db = sqlite3.connect(str(path))
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
-        # Migration: the exact command string each action ran (shown live and in reports).
-        try:
-            self.db.execute("ALTER TABLE actions ADD COLUMN command TEXT")
-        except sqlite3.OperationalError:
-            pass  # column already exists
+        # Migrations: the exact command string each action ran (shown live and in reports),
+        # and the evidence digest (the output lines that matter) per action.
+        for col in ("command TEXT", "digest TEXT"):
+            try:
+                self.db.execute(f"ALTER TABLE actions ADD COLUMN {col}")
+            except sqlite3.OperationalError:
+                pass  # column already exists
         self.db.commit()
+
+    # ---- evidence: facts + digests ----
+
+    def set_digest(self, action_id: int, digest: str) -> None:
+        self.db.execute("UPDATE actions SET digest=? WHERE id=?", (digest[:4000], action_id))
+        self.db.commit()
+
+    def add_fact(self, run_id, host_id, fact: dict, action_id=None) -> bool:
+        """Record one fact; True if it is NEW (so the planner knows evidence changed)."""
+        cur = self.db.execute(
+            """INSERT OR IGNORE INTO facts(run_id,host_id,port,kind,key,value,conf,detail,action_id,created)
+               VALUES(?,?,?,?,?,?,?,?,?,?)""",
+            (run_id, host_id or 0, fact.get("port") or 0, fact["kind"], fact["key"], fact["value"],
+             fact.get("conf", 0.5), fact.get("detail", ""), action_id, time.time()))
+        self.db.commit()
+        return cur.rowcount > 0
+
+    def facts(self, run_id: int, kind: str | None = None, host_id: int | None = None) -> list[dict]:
+        q, p = "SELECT * FROM facts WHERE run_id=?", [run_id]
+        if kind:
+            q, p = q + " AND kind=?", p + [kind]
+        if host_id is not None:
+            q, p = q + " AND host_id=?", p + [host_id]
+        return [dict(r) for r in self.db.execute(q + " ORDER BY id", p)]
+
+    def refine_service(self, service_id: int, product: str = "", version: str = "") -> None:
+        """Later evidence upgrades what we know about a service (only fills blanks)."""
+        self.db.execute(
+            """UPDATE services SET
+                 product=CASE WHEN COALESCE(product,'')='' THEN ? ELSE product END,
+                 version=CASE WHEN COALESCE(version,'')='' THEN ? ELSE version END
+               WHERE id=?""", (product, version, service_id))
+        self.db.commit()
+
+    def recent_digests(self, run_id: int, limit: int = 4) -> list[dict]:
+        rows = self.db.execute(
+            "SELECT step,tool,command,status,digest FROM actions WHERE run_id=? AND digest IS NOT NULL "
+            "ORDER BY id DESC LIMIT ?", (run_id, limit)).fetchall()
+        return [dict(r) for r in reversed(rows)]
+
+    # ---- hypotheses ----
+
+    def upsert_hypothesis(self, run_id, host_id, service_id, kind, ref, title, evidence,
+                          score, status="open", meta=None) -> int:
+        now = time.time()
+        self.db.execute(
+            """INSERT INTO hypotheses(run_id,host_id,service_id,kind,ref,title,evidence,score,status,meta,created,updated)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(run_id,service_id,ref) DO UPDATE SET
+                 title=excluded.title, evidence=excluded.evidence, score=excluded.score,
+                 status=CASE WHEN hypotheses.status IN ('failed','confirmed','testing')
+                             THEN hypotheses.status ELSE excluded.status END,
+                 meta=excluded.meta, updated=excluded.updated""",
+            (run_id, host_id, service_id or 0, kind, ref, title, evidence, score, status,
+             json.dumps(meta or {}), now, now))
+        self.db.commit()
+        return self.db.execute("SELECT id FROM hypotheses WHERE run_id=? AND service_id=? AND ref=?",
+                               (run_id, service_id or 0, ref)).fetchone()["id"]
+
+    def update_hypothesis(self, hyp_id: int, **fields) -> None:
+        if "meta" in fields:
+            fields["meta"] = json.dumps(fields["meta"])
+        fields["updated"] = time.time()
+        sets = ",".join(f"{k}=?" for k in fields)
+        self.db.execute(f"UPDATE hypotheses SET {sets} WHERE id=?", (*fields.values(), hyp_id))
+        self.db.commit()
+
+    def hypotheses(self, run_id: int) -> list[dict]:
+        out = []
+        for r in self.db.execute("SELECT * FROM hypotheses WHERE run_id=? ORDER BY score DESC, id", (run_id,)):
+            d = dict(r)
+            d["meta"] = json.loads(d["meta"] or "{}")
+            out.append(d)
+        return out
 
     def set_command(self, action_id: int, command: str) -> None:
         self.db.execute("UPDATE actions SET command=? WHERE id=?", (command, action_id))

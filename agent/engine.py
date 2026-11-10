@@ -10,7 +10,7 @@ from __future__ import annotations
 import time
 from typing import Callable
 
-from . import attack, container
+from . import attack, container, evidence
 from .llm import LLM
 from .planner import Planner
 from .report import write_report
@@ -135,6 +135,24 @@ class Engine:
                 f["kind"], f["title"], f["detail"],
                 f.get("severity", "info"), f.get("confidence", "unconfirmed"), f.get("refs"),
             )
+
+        # Evidence layer: turn the raw output into typed facts + a readable digest, so the
+        # agent keeps what it learned (a version, a vuln hint, a path) instead of a title.
+        facts, digest = evidence.extract(tool, action["args"], result["output"])
+        self.store.set_digest(action_id, digest)
+        new_facts = []
+        for fact in facts:
+            if self.store.add_fact(planner.run_id, host_id, fact, action_id):
+                new_facts.append(fact)
+            # A later tool can upgrade a service we only half-identified (Samba '' -> 2.2.1a).
+            if fact["kind"] == "version" and fact.get("port"):
+                _hid, sid = self.store.resolve_context(planner.run_id, action["args"].get("target", ""), fact["port"])
+                if sid:
+                    self.store.refine_service(sid, fact["key"], fact["value"])
+        if facts:
+            self.on_event("facts", {"step": step, "new": len(new_facts),
+                                    "items": [f"{f['kind']}:{f['key']}={f['value']}" for f in new_facts[:8]]})
+
         # Feedback loop: if this tool came from a KB entry, record whether it paid off
         # (produced at least one finding) so the entry gets verified or eventually demoted.
         kid = action.get("knowledge_id")

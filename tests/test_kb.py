@@ -65,13 +65,17 @@ def test_kb_tool_is_preferred_and_threads_id(tmp_path, monkeypatch):
     _no_research(monkeypatch)
     store = _store(tmp_path)
     run_id = store.start_run(_scope(tmp_path))
-    _seed_host_service(store, run_id, name="ftp")
-    kid = store.add_knowledge("ftp", "", "enumerate shares", "smb_enum", ["http://ex"], status="unverified")
+    # Seed an SMB service and learn smb_shares — a tool that FITS the family but isn't in the
+    # default rule plan, so the KB-threaded instance is the one that runs. (The planner now
+    # rejects KB tools that don't match the service family — no http on ssh, etc.)
+    _seed_host_service(store, run_id, name="netbios-ssn", port=139)
+    kid = store.add_knowledge("netbios-ssn", "", "list shares", "smb_shares", ["http://ex"],
+                              status="unverified")
 
     planner = Planner(_scope(tmp_path), store, run_id)
     actions = _drain(planner)
 
-    kb = [a for a in actions if a["tool"] == "smb_enum"]
+    kb = [a for a in actions if a["tool"] == "smb_shares"]
     assert kb, "KB-suggested tool was not planned"
     assert kb[0]["knowledge_id"] == kid, "knowledge_id was not threaded onto the action"
     assert kb[0]["source"] == "kb"
@@ -89,25 +93,25 @@ def test_research_path_stores_unverified(tmp_path, monkeypatch):
 
         def techniques(self, service, version=""):
             captured["args"] = (service, version)
-            return [{"technique": "null session enum", "suggested_tool": "smb_enum",
+            return [{"technique": "list shares", "suggested_tool": "smb_shares",
                      "sources": ["http://doc"]}]
 
     monkeypatch.setitem(sys.modules, "agent.research", types.SimpleNamespace(Research=FakeResearch))
 
     store = _store(tmp_path)
     run_id = store.start_run(_scope(tmp_path))
-    _seed_host_service(store, run_id, name="ftp")
-    assert store.knowledge_for("ftp") == []   # nothing learned yet
+    _seed_host_service(store, run_id, name="netbios-ssn", port=139)
+    assert store.knowledge_for("netbios-ssn") == []   # nothing learned yet
 
     planner = Planner(_scope(tmp_path), store, run_id)
     actions = _drain(planner)
 
-    rows = store.knowledge_for("ftp")
+    rows = store.knowledge_for("netbios-ssn")
     assert rows, "research result was not persisted"
     assert rows[0]["status"] == "unverified"
-    assert rows[0]["suggested_tool"] == "smb_enum"
-    assert captured["args"] == ("ftp", "")     # service/version only, no target IP
-    assert any(a["tool"] == "smb_enum" and a.get("knowledge_id") for a in actions)
+    assert rows[0]["suggested_tool"] == "smb_shares"
+    assert captured["args"] == ("netbios-ssn", "")     # service/version only, no target IP
+    assert any(a["tool"] == "smb_shares" and a.get("knowledge_id") for a in actions)
 
 
 def test_research_skipped_when_offline_only(tmp_path, monkeypatch):

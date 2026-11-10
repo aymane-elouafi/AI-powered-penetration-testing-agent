@@ -30,6 +30,7 @@ ALLOWED_BINARIES = {
     "curl", "showmount", "ldapsearch", "searchsploit",
     "msf-run",      # wrapper that runs ONE vetted Metasploit module (see kali/msf-run.sh)
     "msf-search",   # read-only search of Metasploit's exploit modules (see kali/msf-search.sh)
+    "msf-info",     # read-only `info` on specific modules — affected versions/platform (kali/msf-info.sh)
     "nuclei", "nuclei-scan",   # broad web/network vulnerability templates
     "cred-spray",   # test small sets of default/known credentials (see kali/cred-spray.sh)
 }

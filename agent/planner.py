@@ -13,7 +13,7 @@ import ipaddress
 import json
 import re
 
-from . import advisor, creds
+from . import advisor, creds, services
 from .exploits import match_exploit
 from .sandbox import ALLOWED_BINARIES, SandboxError, validate_argv
 from .scope import ScopeError, extract_ips
@@ -42,7 +42,9 @@ def enum_plan(svc: dict) -> list[tuple[str, dict]]:
                 ("nmap_nse", {"scripts": "http-enum,http-headers,http-title,http-methods"}),
                 ("nikto", {"tls": tls}), ("nuclei_scan", {"tls": tls})]
     if port in SMB_PORTS or name in ("microsoft-ds", "netbios-ssn", "smb"):
-        return [("smb_enum", {}), ("smb_shares", {}),
+        # enum4linux-ng -A already lists shares, users and OS; smb_shares (smbclient -L) is a
+        # lighter fallback left to the playbook/LLM, not run by default (it was redundant).
+        return [("smb_enum", {}),
                 ("nmap_nse", {"scripts": "smb-os-discovery,smb-enum-shares,smb-enum-users,smb-vuln-*"})]
     if port in DNS_PORTS or name == "domain":
         return [("dns_axfr", {}), ("nmap_nse", {"scripts": "dns-nsid,dns-recursion"})]
@@ -131,23 +133,43 @@ class Planner:
         return sig in self._done   # check without marking (for frontier scoring)
 
     def _memory_brief(self, state: dict) -> str:
-        """The agent's working memory — everything known so far, for the LLM to reason over:
-        services, notable findings, captured credentials and harvested usernames."""
-        lines = ["SERVICES:"]
+        """The agent's working memory — the real EVIDENCE gathered so far, for the LLM to
+        reason over: services, typed facts (versions, vuln hints, paths, users, shares),
+        credentials, and the digests of the last few tool runs. Built from facts, not titles,
+        so the model sees what the tools actually printed."""
+        facts = self.store.facts(self.run_id)
+        byport: dict = {}
+        for f in facts:
+            byport.setdefault(f["port"], []).append(f)
+        lines = ["SERVICES & EVIDENCE:"]
         for h in state["hosts"]:
             for s in h["services"]:
                 lines.append(f"  {h['ip']}:{s['port']} {s['name']} {s['product']} {s['version']}".rstrip())
-        notable = [f for f in state["findings"] if f["severity"] in ("critical", "high", "medium")]
+                for f in byport.get(s["port"], []):
+                    if f["kind"] in ("version", "title", "os"):
+                        continue
+                    tag = {"vuln_hint": "VULN", "path": "path", "user": "user", "share": "share",
+                           "anon": "ANON", "form": "form", "tech": "tech"}.get(f["kind"], f["kind"])
+                    lines.append(f"      [{tag}] {f['value']}"[:160])
+        notable = [f for f in state["findings"]
+                   if f["severity"] in ("critical", "high") and f["kind"] != "service"]
         if notable:
             lines.append("NOTABLE FINDINGS:")
-            for f in notable[:18]:
-                lines.append(f"  [{f['severity']}] {f['title']}")
+            for f in notable[:12]:
+                lines.append(f"  [{f['severity']}] {f['title']}"[:160])
         found = self.store.found_creds(self.run_id)
         if found:
             lines.append("CREDENTIALS FOUND: " + ", ".join(f"{u}:{p}" for u, p in found[:12]))
         users = self.store.found_usernames(self.run_id)
         if users:
             lines.append("USERNAMES HARVESTED: " + ", ".join(users[:20]))
+        digests = self.store.recent_digests(self.run_id, 3)
+        if digests:
+            lines.append("RECENT TOOL OUTPUT (digest):")
+            for d in digests:
+                lines.append(f"  $ {d['command'] or d['tool']}  [{d['status']}]")
+                for ln in (d["digest"] or "").splitlines()[:8]:
+                    lines.append(f"    {ln}"[:160])
         return "\n".join(lines)
 
     def _assess_once(self, state: dict) -> None:
@@ -183,11 +205,17 @@ class Planner:
         the action (or None if it turns out to be already done)."""
         items: list[tuple[float, object]] = []
 
-        # Exploit path — the goal. Highest promise; pursued before finishing recon elsewhere.
+        # Exploit path — the goal. A CURATED exact-version match (highest confidence) may be
+        # pursued immediately; anything discovered from a keyword search waits until the
+        # service has been identified/enumerated, so the agent stops firing a blind exploit
+        # at step 3 before it even knows the version (the run-21 mistake).
         if self.scope.raw.get("exploit", True) and svc["id"] not in self._exploit_decided:
-            if self._has_candidate(svc, state):
+            curated = match_exploit(svc.get("product", ""), svc.get("version", ""), svc.get("port"))
+            if curated:
                 items.append((_P_EXPLOIT, lambda h=host, s=svc: self._exploit_decision(h, s, state)))
-            elif msf_keyword(svc) and not self._seen_peek(f"msfsearch:{msf_keyword(svc)}"):
+            elif svc["enumerated"] and self._has_candidate(svc, state):
+                items.append((_P_EXPLOIT, lambda h=host, s=svc: self._exploit_decision(h, s, state)))
+            elif svc["enumerated"] and msf_keyword(svc) and not self._seen_peek(f"msfsearch:{msf_keyword(svc)}"):
                 items.append((_P_EXPLOIT_SEARCH, lambda h=host, s=svc: self._exploit_decision(h, s, state)))
 
         # Enumeration — fill out the service while higher-value paths aren't available.
@@ -329,9 +357,13 @@ class Planner:
 
         # Frontier exhausted -> hand the wheel to the LLM pentester brain: reason over the
         # FULL picture and chase the next lead (read a file, follow a path, reuse a cred, go
-        # for an exploit). Scope-locked + globally deduped; bounded so it can't loop.
-        action = self._llm_next_move(state)
-        if action is not None:
+        # for an exploit). Scope-locked + globally deduped; bounded so it can't loop. A bad or
+        # duplicate reply is RETRIED once rather than ending the run (a weak model often needs
+        # a second try), then we fall back to finishing enumeration.
+        for _ in range(2):
+            action = self._llm_next_move(state)
+            if action is None:
+                break
             canon = self._canon(action)
             if canon not in self._proposed:
                 self._proposed.add(canon)
@@ -384,8 +416,10 @@ class Planner:
         entries = self.store.knowledge_for(name, version)
         if not entries and self._research_ok():
             entries = self._research_and_store(name, version)
+        # SAFETY + SANITY: keep only tools we own AND that fit this service family, so a
+        # learned "http_dirs" never runs against SSH or rpcbind (the old junk-step bug).
         out = [(e["suggested_tool"], e["id"]) for e in entries
-               if e["suggested_tool"] in TOOLS]   # SAFETY: drop unknown/None tools
+               if e["suggested_tool"] in TOOLS and services.tool_fits(e["suggested_tool"], svc)]
         self._kb_cache[sid] = out
         return out
 

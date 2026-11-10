@@ -31,10 +31,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends nuclei \
 COPY recon-nmap.sh /usr/local/bin/recon-nmap
 COPY msf-run.sh /usr/local/bin/msf-run
 COPY msf-search.sh /usr/local/bin/msf-search
+COPY msf-info.sh /usr/local/bin/msf-info
 COPY nuclei-scan.sh /usr/local/bin/nuclei-scan
 COPY cred-spray.sh /usr/local/bin/cred-spray
 RUN chmod +x /usr/local/bin/firewall.sh /usr/local/bin/entrypoint.sh \
              /usr/local/bin/recon-nmap /usr/local/bin/msf-run /usr/local/bin/msf-search \
-             /usr/local/bin/nuclei-scan /usr/local/bin/cred-spray
+             /usr/local/bin/msf-info /usr/local/bin/nuclei-scan /usr/local/bin/cred-spray
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

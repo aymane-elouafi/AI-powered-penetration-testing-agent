@@ -299,17 +299,65 @@ def _apply_msf_search(output: str, ctx: ToolContext) -> list[dict]:
             continue
         seen.add(path)
         mods.append((path, rank))
-    # Only surface genuinely usable modules (excellent/great/good), best first.
-    good = sorted((p for p in mods if _MSF_RANK.get(p[1], 9) <= 2), key=lambda p: _MSF_RANK[p[1]])
+    # Rank is NOT fit: which module actually matches the target's version is decided by the
+    # planner (agent/hypotheses.py) once it has read the module info. This finding only
+    # records that candidates exist.
+    good = sorted(mods, key=lambda p: _MSF_RANK.get(p[1], 9))
     if not good:
         return []
-    top = good[:5]
+    top = good[:12]
     refs = [{"type": "msf", "id": p, "rank": r} for p, r in top]
     return [{
         "host_id": ctx.host_id, "service_id": ctx.service_id, "kind": "exploit-candidate",
-        "title": f"Metasploit exploit available: {good[0][0]} ({good[0][1]})",
+        "title": f"{len(good)} Metasploit module(s) match '{' '.join(kws)}' — checking which fits the version",
         "detail": "\n".join(f"{r:>9}  {p}" for p, r in top),
-        "severity": "high", "confidence": "unconfirmed", "refs": refs,
+        "severity": "info", "confidence": "unconfirmed", "refs": refs,
+    }]
+
+
+def _apply_msf_info(output: str, ctx: ToolContext) -> list[dict]:
+    return []      # consumed by the planner (version fit); nothing to report on its own
+
+
+def _apply_http_get(output: str, ctx: ToolContext) -> list[dict]:
+    m = re.search(r"HTTP/\S+ (\d{3})", output)
+    if not m or m.group(1).startswith(("4", "5")):
+        return []
+    findings = []
+    if re.search(r"Index of /", output):
+        findings.append({
+            "host_id": ctx.host_id, "service_id": ctx.service_id, "kind": "web-dirlist",
+            "title": "Directory listing enabled", "detail": output[:1200],
+            "severity": "low", "confidence": "confirmed",
+        })
+    if re.search(r"""type=["']password""", output, re.I):
+        findings.append({
+            "host_id": ctx.host_id, "service_id": ctx.service_id, "kind": "web-login",
+            "title": "Login form found", "detail": output[:800], "severity": "info",
+        })
+    return findings
+
+
+def _apply_nfs(output: str, ctx: ToolContext) -> list[dict]:
+    exports = re.findall(r"^(/\S*)\s+(\S+)", output, re.M)
+    if not exports:
+        return []
+    return [{
+        "host_id": ctx.host_id, "service_id": ctx.service_id, "kind": "nfs-export",
+        "title": f"NFS exports: {', '.join(p for p, _ in exports[:8])}",
+        "detail": output[:1000], "severity": "medium", "confidence": "confirmed",
+    }]
+
+
+def _apply_smb_ls(output: str, ctx: ToolContext) -> list[dict]:
+    files = re.findall(r"^\s{2}(\S.*?)\s+[ADHNRS]*\s+\d+\s+\w{3} \w{3}", output, re.M)
+    files = [f for f in files if f not in (".", "..")]
+    if not files:
+        return []
+    return [{
+        "host_id": ctx.host_id, "service_id": ctx.service_id, "kind": "smb-files",
+        "title": f"Readable SMB share with {len(files)} entr{'y' if len(files) == 1 else 'ies'}",
+        "detail": output[:1500], "severity": "medium", "confidence": "confirmed",
     }]
 
 
@@ -371,11 +419,22 @@ def _apply_nikto(output: str, ctx: ToolContext) -> list[dict]:
     hits = [h for h in hits if h][:40]
     if not hits:
         return []
-    return [{
+    # The lines that matter (a remotely exploitable component) must not drown in the
+    # header-hygiene noise — report them on their own, at the severity they deserve.
+    serious = [h for h in hits if re.search(
+        r"remote (?:shell|code|command|buffer)|buffer overflow|code execution|backdoor", h, re.I)]
+    findings = [{
         "host_id": ctx.host_id, "service_id": ctx.service_id, "kind": "web-vuln",
         "title": f"Nikto flagged {len(hits)} web issue(s)",
         "detail": "\n".join(hits)[:1500], "severity": "low",
     }]
+    for h in serious[:4]:
+        findings.append({
+            "host_id": ctx.host_id, "service_id": ctx.service_id, "kind": "vuln-lead",
+            "title": re.sub(r"^\[\d+\]\s*", "", h)[:150],
+            "detail": h, "severity": "high", "confidence": "likely",
+        })
+    return findings
 
 
 def _apply_smb_shares(output: str, ctx: ToolContext) -> list[dict]:
@@ -447,14 +506,74 @@ _reg(Tool(
         "port": {"type": "int", "desc": "web port", "required": True},
         "tls": {"type": "bool", "desc": "true for https", "required": False},
         "wordlist": {"type": "str", "desc": "path in container; default common.txt", "required": False},
+        "ext": {"type": "str", "desc": "extensions to append, e.g. '.php,.txt,.bak'", "required": False},
     },
     build=lambda a: [
         "ffuf", "-ac", "-noninteractive",
         "-mc", "200,204,301,302,307,308,401,403,405",
         "-w", a.get("wordlist", "/usr/share/dirb/wordlists/common.txt"),
+        *(["-e", str(a["ext"])] if a.get("ext") else []),
         "-u", f"{'https' if a.get('tls') else 'http'}://{a['target']}:{a['port']}/FUZZ",
     ],
     apply=_apply_ffuf,
+))
+
+
+def _build_http_get(a: dict) -> list[str]:
+    path = str(a.get("path") or "/")
+    if not path.startswith("/"):
+        path = "/" + path
+    argv = ["curl", "-s", "-k", "-i", "-m", "15", "--max-filesize", "400000",
+            "-A", "Mozilla/5.0 (recon-agent)"]
+    if a.get("legacy_tls"):     # ancient servers only speak SSLv3/TLS1.0 with weak ciphers
+        argv += ["--tls-max", "1.0", "--ciphers", "DEFAULT@SECLEVEL=0"]
+    return argv + [f"{'https' if a.get('tls') else 'http'}://{a['target']}:{a['port']}{path}"]
+
+
+_reg(Tool(
+    name="http_get", tier="low",
+    description="Fetch one URL path from a web service and read it: status, headers, title, "
+                "links, forms. Use it to LOOK at a page a scan discovered (e.g. /test.php, "
+                "/robots.txt, /admin/).",
+    params={
+        "target": {"type": "ip", "desc": "host IP", "required": True},
+        "port": {"type": "int", "desc": "web port", "required": True},
+        "path": {"type": "str", "desc": "path starting with /", "required": True},
+        "tls": {"type": "bool", "desc": "true for https", "required": False},
+        "legacy_tls": {"type": "bool", "desc": "allow TLS1.0/weak ciphers for old servers", "required": False},
+    },
+    build=_build_http_get,
+    apply=_apply_http_get,
+))
+
+_reg(Tool(
+    name="smb_ls", tier="low",
+    description="List the files in one SMB share with a null session (or look inside a share "
+                "smb_shares found).",
+    params={
+        "target": {"type": "ip", "desc": "host IP", "required": True},
+        "share": {"type": "str", "desc": "share name, e.g. 'tmp' or 'backups'", "required": True},
+    },
+    build=lambda a: ["smbclient", "-N", "--option=client min protocol=NT1",
+                     f"//{a['target']}/{a['share']}", "-c", "ls"],
+    apply=_apply_smb_ls,
+))
+
+_reg(Tool(
+    name="nfs_exports", tier="low",
+    description="List the NFS exports a host offers (showmount -e).",
+    params={"target": {"type": "ip", "desc": "host IP", "required": True}},
+    build=lambda a: ["showmount", "-e", a["target"]],
+    apply=_apply_nfs,
+))
+
+_reg(Tool(
+    name="msf_info", tier="low",
+    description="Read the details of Metasploit modules (affected versions, platform, targets) "
+                "to check which one really fits the target. Read-only; touches no target.",
+    params={"modules": {"type": "str", "desc": "comma-separated module paths", "required": True}},
+    build=lambda a: ["msf-info", *[m for m in str(a["modules"]).split(",") if m.strip()][:8]],
+    apply=_apply_msf_info,
 ))
 
 _reg(Tool(
@@ -575,9 +694,11 @@ _reg(Tool(
         "module": {"type": "str", "desc": "Metasploit module path", "required": True},
         "payload": {"type": "str", "desc": "payload (bind preferred)", "required": False},
         "lport": {"type": "int", "desc": "bind/callback port", "required": False},
+        "tidx": {"type": "int", "desc": "exploit target index (when the module offers several)",
+                 "required": False},
     },
-    build=lambda a: ["msf-run", a["target"], a["module"],
-                     a.get("payload", ""), str(a.get("lport", 4444))],
+    build=lambda a: ["msf-run", a["target"], a["module"], a.get("payload", ""),
+                     str(a.get("lport", 4444)), *([str(a["tidx"])] if a.get("tidx") not in (None, "") else [])],
     apply=_apply_msf,
 ))
 
