@@ -4,47 +4,98 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>recon-agent</title>
-<link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/app.css?v=5">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.30.2/cytoscape.min.js"></script>
 </head>
 <body>
 <header>
-  <h1>recon&#8209;agent <span class="sub">authorized recon &amp; footprinting</span></h1>
-  <div class="controls">
-    <input id="target" placeholder="Target IP — e.g. 172.16.78.130" spellcheck="false" aria-label="target IP">
-    <input id="scope" value="config/scope-vm.yaml" spellcheck="false" aria-label="scope file"
-           title="base config (authorization, autonomy, limits); the Target box overrides its targets">
-    <button id="start">Start run</button>
+  <div class="brand">
+    <span class="logo">◉</span>
+    <div>
+      <h1>recon&#8209;agent</h1>
+      <span class="sub">autonomous recon &amp; exploitation · authorized labs</span>
+    </div>
+  </div>
+
+  <form id="runform" class="controls" onsubmit="return false">
+    <input id="target" placeholder="Target — e.g. 172.16.148.152" spellcheck="false" aria-label="target">
+    <label class="sel"><span>type</span>
+      <select id="mode" title="engagement type">
+        <option value="infra">infra</option>
+        <option value="web">web</option>
+        <option value="api">api</option>
+      </select>
+    </label>
+    <label class="sel"><span>autonomy</span>
+      <select id="autonomy" title="how much runs without asking">
+        <option value="medium" selected>medium</option>
+        <option value="high">high</option>
+        <option value="low">low</option>
+      </select>
+    </label>
+    <label class="sel"><span>brain</span>
+      <select id="profile" title="which model drives the agent">
+        <option value="local" selected>local</option>
+        <option value="openrouter">openrouter</option>
+        <option value="omniroute">omniroute</option>
+      </select>
+    </label>
+    <button id="start" type="submit">Start run</button>
     <a id="reports-link" href="/reports" target="_blank" rel="noopener">Reports</a>
     <span id="status" class="status idle">idle</span>
-  </div>
+  </form>
 </header>
 
+<!-- Methodology: the phase the agent is working through -->
+<nav id="timeline" class="timeline" aria-label="methodology phase">
+  <div class="ph" data-phase="identify"><span class="k">1</span>identify</div>
+  <div class="ph" data-phase="enumerate"><span class="k">2</span>enumerate</div>
+  <div class="ph" data-phase="map-vulns"><span class="k">3</span>map vulns</div>
+  <div class="ph" data-phase="exploit"><span class="k">4</span>exploit</div>
+  <div class="ph" data-phase="post"><span class="k">5</span>post</div>
+  <div class="ph" data-phase="follow-up"><span class="k">+</span>follow&#8209;up</div>
+</nav>
+
 <main>
-  <section class="col">
-    <h2>
+  <!-- LEFT: live terminal + reasoning / attack graph -->
+  <section class="col feed">
+    <div class="colhead">
       <span class="viewtabs">
         <button id="tab-live" class="tab active">Live activity</button>
         <button id="tab-graph" class="tab">Attack graph</button>
       </span>
-    </h2>
-    <div id="log" class="log" aria-live="polite"></div>
+      <span id="llmbadge" class="llmbadge" hidden></span>
+    </div>
+    <div id="log" class="log" aria-live="polite">
+      <p class="empty hint">Enter a target and press <b>Start run</b> to watch the agent work.</p>
+    </div>
     <div id="graph" class="graphpane" hidden></div>
   </section>
 
-  <section class="col">
-    <h2>Approvals</h2>
-    <div id="approvals" class="panel"><p class="empty">Gated steps will appear here.</p></div>
+  <!-- RIGHT: approvals + what the agent knows -->
+  <section class="col side">
+    <div id="approvals-wrap" hidden>
+      <h2>Approvals <span class="hpill warnpill" id="appr-count">0</span></h2>
+      <div id="approvals" class="panel"></div>
+    </div>
 
-    <h2>Findings</h2>
-    <div id="findings" class="panel"><p class="empty">No findings yet.</p></div>
+    <div class="knowtabs">
+      <button class="ktab active" data-k="findings">Findings <span class="hpill" id="n-findings">0</span></button>
+      <button class="ktab" data-k="evidence">Evidence <span class="hpill" id="n-evidence">0</span></button>
+      <button class="ktab" data-k="exploits">Exploits <span class="hpill" id="n-exploits">0</span></button>
+      <button class="ktab" data-k="creds">Creds <span class="hpill" id="n-creds">0</span></button>
+    </div>
+    <div id="k-findings" class="kpane panel"><p class="empty">No findings yet.</p></div>
+    <div id="k-evidence" class="kpane panel" hidden><p class="empty">No evidence gathered yet.</p></div>
+    <div id="k-exploits" class="kpane panel" hidden><p class="empty">No exploit hypotheses yet.</p></div>
+    <div id="k-creds" class="kpane panel" hidden><p class="empty">No credentials found yet.</p></div>
 
-    <div style="text-align:right">
-      <button id="report" disabled>Open report</button>
+    <div style="text-align:right;margin-top:10px">
+      <button id="report" class="ghost" disabled>Open report</button>
     </div>
   </section>
 </main>
 
-<script src="/static/app.js"></script>
+<script src="/static/app.js?v=5"></script>
 </body>
 </html>

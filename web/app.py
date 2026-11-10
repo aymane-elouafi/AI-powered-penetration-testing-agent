@@ -87,14 +87,17 @@ _mark_stale_runs_interrupted()
 
 
 class StartReq(BaseModel):
-    scope_path: str = "config/scope.yaml"
-    targets: str = ""   # optional IP/CIDR(s) typed in the UI; override the scope file's targets
+    scope_path: str = "config/scope-vm.yaml"
+    targets: str = ""        # optional IP/CIDR(s) typed in the UI; override the scope's targets
+    mode: str = ""           # infra | web | api — the engagement type
+    autonomy: str = ""       # low | medium | high — override the scope's autonomy
+    profile: str = ""        # local | openrouter | omniroute — override the model profile
 
 
-def _run_engine(token: str, scope_path: str, targets: str = "") -> None:
+def _run_engine(token: str, req: "StartReq") -> None:
     sess = SESSIONS[token]
     try:
-        scope = Scope.load(scope_path)
+        scope = Scope.load(req.scope_path)
     except Exception as e:
         sess.emit("error", {"msg": f"scope: {e}"})
         sess.emit("run_end", {"run_id": None, "report": None})
@@ -102,10 +105,10 @@ def _run_engine(token: str, scope_path: str, targets: str = "") -> None:
 
     # A target typed in the UI overrides the scope file's targets (and its excludes),
     # so you don't have to edit YAML to point the agent at a new host.
-    if targets.strip():
+    if req.targets.strip():
         try:
             nets = [ipaddress.ip_network(t, strict=False)
-                    for t in targets.replace(",", " ").split()]
+                    for t in req.targets.replace(",", " ").split()]
             if not nets:
                 raise ValueError("no valid IP/CIDR given")
             scope.targets = nets
@@ -114,6 +117,14 @@ def _run_engine(token: str, scope_path: str, targets: str = "") -> None:
             sess.emit("error", {"msg": f"target: {e}"})
             sess.emit("run_end", {"run_id": None, "report": None})
             return
+
+    # UI overrides, so you never have to hand-edit YAML for a quick run.
+    if req.autonomy in ("low", "medium", "high"):
+        scope.autonomy = req.autonomy
+    if req.profile in ("local", "openrouter", "omniroute"):
+        scope.raw.setdefault("llm", {})["profile"] = req.profile
+    if req.mode in ("infra", "web", "api"):
+        scope.raw["mode"] = req.mode
 
     llm, llm_note = build_llm(scope)
     if llm_note:
@@ -154,7 +165,7 @@ def _jsonable(action: dict) -> dict:
 def start_run(req: StartReq):
     token = str(int(time.time() * 1000))
     SESSIONS[token] = RunSession(token)
-    threading.Thread(target=_run_engine, args=(token, req.scope_path, req.targets), daemon=True).start()
+    threading.Thread(target=_run_engine, args=(token, req), daemon=True).start()
     return {"token": token}
 
 
@@ -218,6 +229,30 @@ def run_state(token: str):
     state = store.state_summary(sess.run_id)
     store.close()
     return {"run_id": sess.run_id, **state}
+
+
+@app.get("/api/runs/{token}/knowledge")
+def run_knowledge(token: str):
+    """Everything the agent has LEARNED — the right pane: typed facts, the exploit-hypothesis
+    board, captured credentials/usernames, and the model-call trace."""
+    sess = SESSIONS.get(token)
+    if not sess or sess.run_id is None:
+        return {"facts": [], "hypotheses": [], "creds": [], "usernames": [], "llm": {}}
+    store = Store()
+    rid = sess.run_id
+    facts = [f for f in store.facts(rid) if f["kind"] != "exploit_info"]
+    hyps = store.hypotheses(rid)
+    creds = store.found_creds(rid)
+    users = store.found_usernames(rid)
+    calls = store.llm_calls(rid)
+    store.close()
+    llm = {"calls": len(calls),
+           "seconds": round(sum(c["seconds"] or 0 for c in calls), 1),
+           "profile": next((c["profile"] for c in reversed(calls)), ""),
+           "model": next((c["model"] for c in reversed(calls)), ""),
+           "last": [c["purpose"] for c in calls[-5:]]}
+    return {"facts": facts, "hypotheses": hyps,
+            "creds": [{"u": u, "p": p} for u, p in creds], "usernames": users, "llm": llm}
 
 
 @app.get("/api/runs/{token}/report", response_class=HTMLResponse)

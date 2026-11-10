@@ -1,32 +1,45 @@
 "use strict";
 const $ = (s) => document.querySelector(s);
+const $$ = (s) => document.querySelectorAll(s);
 let token = null;
 
 const statusEl = $("#status");
 const logEl = $("#log");
 const approvalsEl = $("#approvals");
-const findingsEl = $("#findings");
 const esc = (s) => String(s ?? "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
 
 const steps = {};  // step number -> { block, head, output }
+const PHASES = ["identify", "enumerate", "map-vulns", "exploit", "post", "follow-up"];
 
-function setStatus(s) { statusEl.className = "status " + s; statusEl.textContent = s; }
+function setStatus(s, text) { statusEl.className = "status " + s; statusEl.textContent = text || s; }
+
+function markPhase(phase) {
+  if (!phase) return;
+  const idx = PHASES.indexOf(phase);
+  if (idx < 0) return;
+  $$("#timeline .ph").forEach((el) => {
+    const i = PHASES.indexOf(el.dataset.phase);
+    el.classList.toggle("active", i === idx);
+    // everything mechanical before this phase (not follow-up) is considered done
+    el.classList.toggle("done", i < idx && el.dataset.phase !== "follow-up" && phase !== "follow-up");
+  });
+}
 
 function logMeta(html) {
+  const hint = logEl.querySelector(".hint"); if (hint) hint.remove();
   const div = document.createElement("div");
   div.className = "meta-line";
   div.innerHTML = html;
   logEl.appendChild(div);
   autoscroll();
 }
-
 function autoscroll() {
-  // Only stick to the bottom if the user is already near it.
-  if (logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 120) logEl.scrollTop = logEl.scrollHeight;
+  if (logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 140) logEl.scrollTop = logEl.scrollHeight;
 }
 
 function stepBlock(step) {
   if (steps[step]) return steps[step];
+  const hint = logEl.querySelector(".hint"); if (hint) hint.remove();
   const block = document.createElement("div");
   block.className = "stepblock";
   block.id = `step-${step}`;
@@ -45,11 +58,14 @@ function handle(ev) {
     case "container":
       logMeta(`· ${esc(d.msg)}`); break;
     case "step": {
+      markPhase(d.phase);
       const s = stepBlock(d.step);
+      if (d.tool === "msf_exploit") s.block.classList.add("exploit");
       const gate = d.decision === "auto" ? "" : ` · <span class="gate">${esc(d.decision)}</span>`;
       const tech = d.attck ? ` <span class="attck" title="${esc(d.attck[1])}">${esc(d.attck[0])}</span>` : "";
+      const ph = d.phase ? ` <span class="phase">${esc(d.phase)}</span>` : "";
       s.head.innerHTML = `<span class="num">#${d.step}</span> <b>${esc(d.tool)}</b> `
-        + `<span class="arrow">→</span> <span class="tgt">${esc(d.target)}</span>${tech} `
+        + `<span class="arrow">→</span> <span class="tgt">${esc(d.target)}</span>${tech}${ph} `
         + `<span class="src">[${esc(d.source)}]</span>${gate} <span class="state running">running</span>`;
       s.why.textContent = d.rationale || "";
       autoscroll(); break;
@@ -70,6 +86,17 @@ function handle(ev) {
       if (s && s.output) { s.output.textContent += d.line + "\n"; autoscroll(); }
       break;
     }
+    case "facts": {
+      if (d.items && d.items.length) {
+        const s = steps[d.step];
+        const line = document.createElement("div");
+        line.className = "facts-line";
+        line.innerHTML = `✚ learned <b>${d.new}</b>: ${esc(d.items.join("  ·  "))}`;
+        (s ? s.block : logEl).appendChild(line);
+        autoscroll();
+      }
+      refreshKnowledge(); break;
+    }
     case "result": {
       const s = stepBlock(d.step);
       const stEl = s.head.querySelector(".state");
@@ -77,7 +104,7 @@ function handle(ev) {
         stEl.className = "state " + (d.status === "done" ? "ok" : "warn");
         stEl.textContent = `${d.status} · ${d.elapsed}s · ${d.findings} finding(s)`;
       }
-      refreshFindings(); break;
+      refreshKnowledge(); break;
     }
     case "blocked": {
       const s = stepBlock(d.step);
@@ -85,13 +112,11 @@ function handle(ev) {
       if (stEl) { stEl.className = "state bad"; stEl.textContent = "blocked: " + d.reason; }
       break;
     }
-    case "approval_needed":
-      addApproval(d); break;
+    case "approval_needed": addApproval(d); break;
     case "approval_done": {
       const c = document.getElementById(`appr-${d.step}`);
       if (c) c.remove();
-      if (!approvalsEl.children.length) approvalsEl.innerHTML = '<p class="empty">Gated steps will appear here.</p>';
-      break;
+      refreshApprovalCount(); break;
     }
     case "thought":
       logMeta(`<span class="think">🧠 ${esc(d.msg)}</span>`); break;
@@ -102,44 +127,55 @@ function handle(ev) {
     case "run_end":
       setStatus("done");
       logMeta(`<span class="ok">▪ run finished</span>`);
+      $$("#timeline .ph").forEach((el) => el.classList.remove("active"));
       $("#report").disabled = false;
-      refreshFindings(); break;
+      refreshKnowledge(); break;
   }
 }
 
+/* ---------------- run form ---------------- */
 $("#start").onclick = async () => {
-  logEl.innerHTML = ""; approvalsEl.innerHTML = '<p class="empty">Gated steps will appear here.</p>';
-  findingsEl.innerHTML = '<p class="empty">No findings yet.</p>';
+  logEl.innerHTML = ""; approvalsEl.innerHTML = ""; $("#approvals-wrap").hidden = true;
   for (const k in steps) delete steps[k];
+  $$("#timeline .ph").forEach((el) => el.classList.remove("active", "done"));
   $("#report").disabled = true;
   setStatus("running");
-  const scope_path = $("#scope").value.trim();
-  const targets = $("#target").value.trim();
-  const r = await fetch("/api/runs", {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ scope_path, targets }),
-  });
+  const body = {
+    scope_path: "config/scope-vm.yaml",
+    targets: $("#target").value.trim(),
+    mode: $("#mode").value,
+    autonomy: $("#autonomy").value,
+    profile: $("#profile").value,
+  };
+  const r = await fetch("/api/runs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   token = (await r.json()).token;
   try { sessionStorage.setItem("reconToken", token); } catch (e) {}
   listen();
 };
+$("#target").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#start").click(); });
 
 function listen() {
   const es = new EventSource(`/api/runs/${token}/events`);
   es.onmessage = (m) => handle(JSON.parse(m.data));
-  es.onerror = () => { es.close(); };
+  es.onerror = () => es.close();
 }
 
+/* ---------------- approvals ---------------- */
+function refreshApprovalCount() {
+  const n = approvalsEl.querySelectorAll(".card").length;
+  $("#appr-count").textContent = n;
+  $("#approvals-wrap").hidden = n === 0;
+}
 function addApproval(d) {
-  if (document.getElementById(`appr-${d.step}`)) return;   // already shown (e.g. on replay)
-  if (approvalsEl.querySelector(".empty")) approvalsEl.innerHTML = "";
+  if (document.getElementById(`appr-${d.step}`)) return;
+  $("#approvals-wrap").hidden = false;
   const card = document.createElement("div");
   const danger = d.tier === "exploit";
   card.className = "card pending" + (danger ? " danger" : "");
   card.id = `appr-${d.step}`;
   card.innerHTML =
     (danger ? `<div class="warn-tag">⚠ EXPLOIT — will attempt code execution</div>` : "")
-    + `<div>Step #${d.step} · tier <b>${esc(d.tier)}</b> · ${esc(d.target)}</div>`
+    + `<div class="meta">Step #${d.step} · tier <b>${esc(d.tier)}</b> · ${esc(d.target)}</div>`
     + `<div class="cmd">${esc(d.tool)} ${esc(JSON.stringify(d.args))}</div>`
     + `<div class="why">${esc(d.rationale)}</div>`
     + `<div class="row"><button data-ok="1">${danger ? "Approve exploit" : "Approve"}</button>`
@@ -150,34 +186,104 @@ function addApproval(d) {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ approved: b.dataset.ok === "1" }),
       });
-      card.remove();
-      if (!approvalsEl.children.length) approvalsEl.innerHTML = '<p class="empty">Gated steps will appear here.</p>';
+      card.remove(); refreshApprovalCount();
     };
   });
   approvalsEl.appendChild(card);
+  refreshApprovalCount();
 }
 
-async function refreshFindings() {
-  if (graphVisible) renderGraph();   // keep the attack graph current as findings arrive
-  const r = await fetch(`/api/runs/${token}/state`);
-  const s = await r.json();
-  if (!s.findings || !s.findings.length) return;
-  const order = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
-  s.findings.sort((a, b) => (order[a.severity] ?? 9) - (order[b.severity] ?? 9));
-  findingsEl.innerHTML = "";
-  for (const f of s.findings) {
-    const div = document.createElement("div");
-    div.className = "finding " + f.severity;
-    div.innerHTML = `<div class="t"><span class="dot"></span>${esc(f.title)}</div>`
-      + `<div class="sev">${esc(f.severity)} · ${esc(f.confidence)}</div>`;
-    findingsEl.appendChild(div);
+/* ---------------- knowledge board ---------------- */
+$$(".ktab").forEach((t) => t.onclick = () => {
+  $$(".ktab").forEach((x) => x.classList.remove("active"));
+  t.classList.add("active");
+  $$(".kpane").forEach((p) => p.hidden = true);
+  $(`#k-${t.dataset.k}`).hidden = false;
+});
+
+const SEV = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
+
+async function refreshKnowledge() {
+  if (graphVisible) renderGraph();
+  if (!token) return;
+  let st, kn;
+  try {
+    [st, kn] = await Promise.all([
+      fetch(`/api/runs/${token}/state`).then((r) => r.json()),
+      fetch(`/api/runs/${token}/knowledge`).then((r) => r.json()),
+    ]);
+  } catch (e) { return; }
+  renderFindings(st.findings || []);
+  renderEvidence(kn.facts || []);
+  renderExploits(kn.hypotheses || []);
+  renderCreds(kn.creds || [], kn.usernames || []);
+  renderLlm(kn.llm || {});
+}
+
+function renderFindings(findings) {
+  const el = $("#k-findings");
+  const real = findings.filter((f) => f.kind !== "service");
+  $("#n-findings").textContent = real.length;
+  if (!real.length) { el.innerHTML = '<p class="empty">No findings yet.</p>'; return; }
+  real.sort((a, b) => (SEV[a.severity] ?? 9) - (SEV[b.severity] ?? 9));
+  el.innerHTML = real.map((f) =>
+    `<div class="finding ${esc(f.severity)}"><div class="t"><span class="dot"></span>${esc(f.title)}</div>`
+    + `<div class="sev">${esc(f.severity)} · ${esc(f.confidence)}</div></div>`).join("");
+}
+
+function renderEvidence(facts) {
+  const el = $("#k-evidence");
+  $("#n-evidence").textContent = facts.length;
+  if (!facts.length) { el.innerHTML = '<p class="empty">No evidence gathered yet.</p>'; return; }
+  const groups = {};
+  for (const f of facts) (groups[f.port || 0] = groups[f.port || 0] || []).push(f);
+  const tagClass = (k) => k === "vuln_hint" ? "vuln" : k === "version" ? "version" : (k === "anon" || k === "cred") ? "anon" : "";
+  const label = (k) => ({ vuln_hint: "vuln", version: "ver", path: "path", user: "user", share: "share", anon: "anon", tech: "tech", form: "form", title: "title", os: "os" }[k] || k);
+  let html = "";
+  for (const port of Object.keys(groups).sort((a, b) => a - b)) {
+    html += `<div class="evgroup"><h3>${port == 0 ? "host" : "port " + port}</h3>`;
+    for (const f of groups[port]) {
+      html += `<div class="ev"><span class="tag ${tagClass(f.kind)}">${esc(label(f.kind))}</span>`
+        + `<span class="v">${esc(f.value)}</span></div>`;
+    }
+    html += `</div>`;
   }
+  el.innerHTML = html;
 }
 
-// ---- Live / Attack-graph view toggle ----
-let cy = null;
-let graphVisible = false;
+function renderExploits(hyps) {
+  const el = $("#k-exploits");
+  $("#n-exploits").textContent = hyps.length;
+  if (!hyps.length) { el.innerHTML = '<p class="empty">No exploit hypotheses yet.</p>'; return; }
+  el.innerHTML = hyps.map((h) => {
+    const fit = h.meta && h.meta.fit != null ? `fit ${h.meta.fit}` : "fit ?";
+    return `<div class="hyp ${esc(h.status)}"><div class="mod">${esc(h.ref)}</div>`
+      + `<div class="ev2">${esc(h.evidence || "")}</div>`
+      + `<div class="bar"><span class="badge ${esc(h.status)}">${esc(h.status)}</span>`
+      + `<span class="score">score ${esc(h.score)} · ${esc(fit)} · ${h.attempts || 0} tr</span></div></div>`;
+  }).join("");
+}
 
+function renderCreds(creds, users) {
+  const el = $("#k-creds");
+  $("#n-creds").textContent = creds.length;
+  let html = "";
+  if (creds.length) html += creds.map((c) =>
+    `<div class="cred"><span class="u">${esc(c.u)}</span><span class="sep">:</span><span class="p">${esc(c.p)}</span></div>`).join("");
+  else html += '<p class="empty">No credentials found yet.</p>';
+  if (users && users.length) html += `<div class="userchips">` + users.map((u) => `<span class="userchip">${esc(u)}</span>`).join("") + `</div>`;
+  el.innerHTML = html;
+}
+
+function renderLlm(llm) {
+  const b = $("#llmbadge");
+  if (!llm || !llm.calls) { b.hidden = true; return; }
+  b.hidden = false;
+  b.innerHTML = `🧠 <b>${esc(llm.model || llm.profile || "model")}</b> · ${llm.calls} calls · ${llm.seconds}s`;
+}
+
+/* ---------------- live / graph toggle ---------------- */
+let cy = null, graphVisible = false;
 function showView(v) {
   graphVisible = v === "graph";
   $("#log").hidden = graphVisible;
@@ -194,37 +300,28 @@ async function renderGraph() {
   let g;
   try { g = await (await fetch(`/api/runs/${token}/graph`)).json(); } catch (e) { return; }
   if (cy) { cy.destroy(); cy = null; }
-  if (!g.nodes || !g.nodes.length) { $("#graph").innerHTML = '<p class="empty" style="padding:14px">No graph yet — run a scan.</p>'; return; }
+  if (!g.nodes || !g.nodes.length) { $("#graph").innerHTML = '<p class="empty" style="padding:16px">No graph yet — run a scan.</p>'; return; }
   $("#graph").innerHTML = "";
   cy = cytoscape({
     container: $("#graph"),
     elements: [...g.nodes, ...g.edges],
     style: [
-      { selector: "node", style: {
-        "label": "data(label)", "color": "#cdd9e5", "font-size": 9, "font-family": "ui-monospace, monospace",
-        "text-wrap": "wrap", "text-max-width": 90, "text-valign": "bottom", "text-margin-y": 3 } },
-      { selector: 'node[type="host"]', style: {
-        "background-color": "#58a6ff", "shape": "round-rectangle", "width": 50, "height": 26,
-        "font-weight": "bold", "color": "#07101f", "text-valign": "center", "text-margin-y": 0 } },
+      { selector: "node", style: { "label": "data(label)", "color": "#cdd9e5", "font-size": 9, "font-family": "ui-monospace, monospace", "text-wrap": "wrap", "text-max-width": 92, "text-valign": "bottom", "text-margin-y": 3 } },
+      { selector: 'node[type="host"]', style: { "background-color": "#4c9bff", "shape": "round-rectangle", "width": 52, "height": 27, "font-weight": "bold", "color": "#06101e", "text-valign": "center", "text-margin-y": 0 } },
       { selector: 'node[type="service"]', style: { "background-color": "#2b3240", "shape": "ellipse", "width": 26, "height": 26 } },
       { selector: 'node[type="finding"]', style: { "background-color": "#8b949e", "shape": "diamond", "width": 20, "height": 20 } },
-      { selector: 'node[sev="critical"], node[sev="high"]', style: { "background-color": "#f85149", "width": 26, "height": 26 } },
-      { selector: 'node[sev="medium"]', style: { "background-color": "#d29922" } },
-      { selector: 'node[sev="low"]', style: { "background-color": "#58a6ff" } },
-      { selector: "edge", style: {
-        "width": 1.4, "line-color": "#30363d", "target-arrow-color": "#30363d",
-        "target-arrow-shape": "triangle", "arrow-scale": 0.8, "curve-style": "bezier" } },
+      { selector: 'node[sev="critical"], node[sev="high"]', style: { "background-color": "#f6564b", "width": 26, "height": 26 } },
+      { selector: 'node[sev="medium"]', style: { "background-color": "#d6a017" } },
+      { selector: 'node[sev="low"]', style: { "background-color": "#4c9bff" } },
+      { selector: "edge", style: { "width": 1.4, "line-color": "#2d3745", "target-arrow-color": "#2d3745", "target-arrow-shape": "triangle", "arrow-scale": 0.8, "curve-style": "bezier" } },
     ],
-    layout: { name: "breadthfirst", directed: true, spacingFactor: 1.25, padding: 24 },
+    layout: { name: "breadthfirst", directed: true, spacingFactor: 1.25, padding: 26 },
   });
 }
 
 $("#report").onclick = () => window.open(`/api/runs/${token}/report`, "_blank");
 
-["target", "scope"].forEach((id) =>
-  $("#" + id).addEventListener("keydown", (e) => { if (e.key === "Enter") $("#start").click(); }));
-
-// On page load: reconnect to a run still live on the server (survives navigation/reload).
+/* ---------------- reconnect on reload ---------------- */
 (async function reconnect() {
   let saved;
   try { saved = sessionStorage.getItem("reconToken"); } catch (e) { return; }
@@ -235,7 +332,7 @@ $("#report").onclick = () => window.open(`/api/runs/${token}/report`, "_blank");
     token = saved;
     setStatus(a.done ? "done" : "running");
     if (a.done) $("#report").disabled = false;
-    listen();            // replays every event, rebuilding the stream, findings and approvals
-    refreshFindings();
+    listen();
+    refreshKnowledge();
   } catch (e) { try { sessionStorage.removeItem("reconToken"); } catch (_) {} }
 })();
