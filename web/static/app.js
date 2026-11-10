@@ -322,17 +322,30 @@ async function renderGraph() {
 $("#report").onclick = () => window.open(`/api/runs/${token}/report`, "_blank");
 
 /* ---------------- reconnect on reload ---------------- */
+function attach(tk, done) {
+  token = tk;
+  try { sessionStorage.setItem("reconToken", tk); } catch (e) {}
+  setStatus(done ? "done" : "running");
+  if (done) $("#report").disabled = false;
+  listen();            // replays the whole event log, rebuilding the view
+  refreshKnowledge();
+}
+
 (async function reconnect() {
-  let saved;
-  try { saved = sessionStorage.getItem("reconToken"); } catch (e) { return; }
-  if (!saved) return;
+  // 1. The token this tab started (survives reload in the same tab).
+  let saved = null;
+  try { saved = sessionStorage.getItem("reconToken"); } catch (e) {}
+  if (saved) {
+    try {
+      const a = await (await fetch(`/api/runs/${saved}/alive`)).json();
+      if (a.exists) { attach(saved, a.done); return; }
+      try { sessionStorage.removeItem("reconToken"); } catch (_) {}
+    } catch (e) {}
+  }
+  // 2. Otherwise pick up any run still live on the server — so a fresh page, a new tab, or
+  //    another device shows the running agent instead of a blank screen.
   try {
-    const a = await (await fetch(`/api/runs/${saved}/alive`)).json();
-    if (!a.exists) { sessionStorage.removeItem("reconToken"); return; }
-    token = saved;
-    setStatus(a.done ? "done" : "running");
-    if (a.done) $("#report").disabled = false;
-    listen();
-    refreshKnowledge();
-  } catch (e) { try { sessionStorage.removeItem("reconToken"); } catch (_) {} }
+    const a = await (await fetch(`/api/runs/active`)).json();
+    if (a.token) attach(a.token, false);
+  } catch (e) {}
 })();

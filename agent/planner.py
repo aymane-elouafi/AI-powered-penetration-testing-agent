@@ -622,7 +622,10 @@ class Planner:
                     continue
                 if not self._seen_peek(f"msfsearch:{key}"):
                     self._seen(f"msfsearch:{key}")
-                    return self._mk("msf_search", {"query": key},
+                    # target/port are NOT in the argv (msf-search is read-only) but tie the
+                    # resulting candidate finding to THIS service, so _candidate_modules can
+                    # find it again. Dropping them was why discovered modules never got used.
+                    return self._mk("msf_search", {"query": key, "target": host["ip"], "port": svc["port"]},
                                     f"Search Metasploit for exploits matching {key} on {host['ip']}:{svc['port']}.")
             cands = self._candidate_modules(svc, state)
         if not cands:

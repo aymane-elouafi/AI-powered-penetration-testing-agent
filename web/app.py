@@ -211,6 +211,18 @@ def approve(token: str, step: int, d: Decision):
     return {"ok": True}
 
 
+@app.get("/api/runs/active")
+def active_run():
+    """The most recently started run that is still live on the server, so ANY page load (a
+    fresh tab, another device) can attach to a run it didn't start itself — not just the tab
+    that has the token in sessionStorage."""
+    live = [(tok, s) for tok, s in SESSIONS.items() if s.run_id is not None and not s.done]
+    if not live:
+        return {"token": None}
+    tok, s = max(live, key=lambda kv: kv[0])   # tokens are millisecond timestamps
+    return {"token": tok, "run_id": s.run_id}
+
+
 @app.get("/api/runs/{token}/alive")
 def alive(token: str):
     """Does this token's run still exist on the server? Used to reconnect the UI after
