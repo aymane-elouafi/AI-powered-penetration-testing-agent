@@ -12,7 +12,7 @@ import sys
 
 from . import config, container
 from .engine import Engine
-from .llm import LLM
+from .llm import LLM, build_llm
 from .report import write_report
 from .scope import Scope
 from .store import Store
@@ -65,11 +65,14 @@ def cmd_run(args) -> int:
     print(f"{C['b']}Engagement:{C['x']} {scope.engagement} · authorized by {scope.authorized_by}")
     print(f"{C['b']}Scope:{C['x']} {', '.join(str(n) for n in scope.targets)} · autonomy {scope.autonomy}\n")
 
-    llm = LLM()
-    if not llm.available():
-        print(f"{C['y']}warning: LLM at {config.LLM_BASE_URL} not reachable — "
-              f"running rule-based only (no extra suggestions, no AI report notes).{C['x']}\n")
-        llm = None
+    llm, llm_note = build_llm(scope)
+    if llm_note:
+        print(f"{C['y']}note: {llm_note}{C['x']}")
+    if llm is None:
+        print(f"{C['y']}running rule-based only (no AI reasoning, no report notes).{C['x']}")
+    else:
+        print(f"{C['b']}brain:{C['x']} {llm.model} via profile '{llm.profile}'")
+    print()
 
     store = Store()
     engine = Engine(scope, store, llm=llm, on_event=_print_event)
@@ -102,9 +105,9 @@ def cmd_doctor(args) -> int:
         print(f"  {C['y']}·{C['x']} Kali image not built yet (run: docker build -t {config.KALI_IMAGE} kali/)")
     llm = LLM()
     if llm.available():
-        print(f"  {C['g']}✓{C['x']} LLM reachable at {config.LLM_BASE_URL} ({config.LLM_MODEL})")
+        print(f"  {C['g']}✓{C['x']} LLM reachable: {llm.model} via profile '{llm.profile}' ({config.LLM_BASE_URL})")
     else:
-        print(f"  {C['y']}·{C['x']} LLM not reachable at {config.LLM_BASE_URL} (optional)")
+        print(f"  {C['y']}·{C['x']} LLM not reachable on profile '{config.LLM_PROFILE}' at {config.LLM_BASE_URL} (optional)")
     return 0 if ok else 1
 
 

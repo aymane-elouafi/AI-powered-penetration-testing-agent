@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from agent import config  # noqa: E402
 from agent.engine import Engine  # noqa: E402
-from agent.llm import LLM  # noqa: E402
+from agent.llm import LLM, build_llm  # noqa: E402
 from agent.report import write_report, build_html, runs_index, build_graph  # noqa: E402
 from agent.scope import Scope  # noqa: E402
 from agent.store import Store  # noqa: E402
@@ -115,8 +115,9 @@ def _run_engine(token: str, scope_path: str, targets: str = "") -> None:
             sess.emit("run_end", {"run_id": None, "report": None})
             return
 
-    llm = LLM()
-    llm = llm if llm.available() else None
+    llm, llm_note = build_llm(scope)
+    if llm_note:
+        sess.emit("thought", {"msg": llm_note})
     store = Store()
 
     def approve_cb(action: dict) -> bool:

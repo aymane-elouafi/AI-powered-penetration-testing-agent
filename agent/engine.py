@@ -36,8 +36,12 @@ class Engine:
         run_id = self.store.start_run(self.scope)
         self.on_event("run_start", {"run_id": run_id, "engagement": self.scope.engagement})
         if self.llm is not None:
-            self.on_event("thought", {"msg": f"LLM brain online ({getattr(self.llm, 'model', '?')}) — "
-                                             f"I'll research and reason about the best path before acting."})
+            # Record a trace of every model call (profile, model, time, tokens) for the UI.
+            self.llm.on_call = lambda info, rid=run_id: self.store.add_llm_call(rid, info)
+            where = "local" if not getattr(self.llm, "remote", False) else f"remote:{self.llm.profile}"
+            self.on_event("thought", {"msg": f"LLM brain online ({self.llm.model} via {where}) — "
+                                             f"I'll reason about the best path, but every choice is "
+                                             f"re-checked in code before it runs."})
         else:
             self.on_event("thought", {"msg": "No LLM reachable — running rule-based "
                                              "(start LM Studio's local server on :1234 for the brain)."})

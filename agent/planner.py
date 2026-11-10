@@ -193,7 +193,7 @@ class Planner:
                   "picture, state in ONE short sentence the single best next move to get a shell — "
                   "reuse any credentials or usernames found. Be specific and concrete."},
                  {"role": "user", "content": self._memory_brief(state) + "\n\nBest next move?"}],
-                max_tokens=600, timeout=90)
+                max_tokens=600, timeout=90, purpose="assess")
         except Exception:
             return
         if txt:
@@ -733,7 +733,8 @@ class Planner:
         self.on_event("thought", {"msg": "Thinking about the next move like a pentester…"})
         try:
             obj = self.llm.chat_json([{"role": "system", "content": sys},
-                                      {"role": "user", "content": user}], max_tokens=800, timeout=120)
+                                      {"role": "user", "content": user}], max_tokens=800,
+                                     timeout=120, purpose="next-move")
         except Exception:
             return None
         if not obj or obj.get("stop"):

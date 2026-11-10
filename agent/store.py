@@ -78,6 +78,12 @@ CREATE TABLE IF NOT EXISTS facts (             -- typed evidence extracted from 
   conf REAL, detail TEXT, action_id INTEGER, created REAL,
   UNIQUE(run_id, host_id, port, kind, key, value)
 );
+CREATE TABLE IF NOT EXISTS llm_calls (         -- a trace of every model call (for the UI + cost)
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id INTEGER, profile TEXT, model TEXT, purpose TEXT,
+  seconds REAL, prompt_tokens INTEGER, completion_tokens INTEGER,
+  ok INTEGER, error TEXT, created REAL
+);
 CREATE TABLE IF NOT EXISTS hypotheses (        -- ways in the agent believes may work, and how they went
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   run_id INTEGER, host_id INTEGER, service_id INTEGER,
@@ -145,6 +151,22 @@ class Store:
             "SELECT step,tool,command,status,digest FROM actions WHERE run_id=? AND digest IS NOT NULL "
             "ORDER BY id DESC LIMIT ?", (run_id, limit)).fetchall()
         return [dict(r) for r in reversed(rows)]
+
+    # ---- LLM call trace ----
+
+    def add_llm_call(self, run_id: int, info: dict) -> None:
+        self.db.execute(
+            """INSERT INTO llm_calls(run_id,profile,model,purpose,seconds,prompt_tokens,
+                                     completion_tokens,ok,error,created)
+               VALUES(?,?,?,?,?,?,?,?,?,?)""",
+            (run_id, info.get("profile", ""), info.get("model", ""), info.get("purpose", ""),
+             info.get("seconds", 0), info.get("prompt_tokens", 0), info.get("completion_tokens", 0),
+             1 if info.get("ok") else 0, info.get("error", ""), time.time()))
+        self.db.commit()
+
+    def llm_calls(self, run_id: int) -> list[dict]:
+        return [dict(r) for r in
+                self.db.execute("SELECT * FROM llm_calls WHERE run_id=? ORDER BY id", (run_id,))]
 
     # ---- hypotheses ----
 

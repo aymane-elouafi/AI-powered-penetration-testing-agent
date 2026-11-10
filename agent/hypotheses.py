@@ -139,7 +139,8 @@ def parse_msf_info(output: str) -> dict[str, dict]:
             continue
 
         def field(name):
-            m = re.search(rf"^\s*{name}:\s*(.+)$", b, re.M)
+            # [ \t]* (not \s*) so an empty field like "Arch: \n" doesn't swallow the next line.
+            m = re.search(rf"^[ \t]*{name}:[ \t]*(\S.*)$", b, re.M)
             return m.group(1).strip() if m else ""
 
         desc = re.search(r"^Description:\s*\n(.*?)(?=^\S|\Z)", b, re.M | re.S)

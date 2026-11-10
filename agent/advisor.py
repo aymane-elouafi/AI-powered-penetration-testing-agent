@@ -23,6 +23,19 @@ _PICK_SYS = (
 )
 
 
+_PICK_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "proceed": {"type": "boolean"},
+        "module": {"type": "string"},
+        "payload": {"type": "string"},
+        "rationale": {"type": "string"},
+    },
+    "required": ["proceed", "rationale"],
+    "additionalProperties": False,
+}
+
+
 def pick_exploit(llm, svc: dict, candidates: list[dict], notes: str = "") -> dict | None:
     """Ask the LLM which module+payload to try. Returns a validated choice, a declination,
     or None (caller should fall back to the deterministic pick). Never raises."""
@@ -42,7 +55,7 @@ def pick_exploit(llm, svc: dict, candidates: list[dict], notes: str = "") -> dic
     try:
         obj = llm.chat_json(
             [{"role": "system", "content": _PICK_SYS}, {"role": "user", "content": user}],
-            max_tokens=800,
+            max_tokens=800, purpose="pick-exploit", schema=_PICK_SCHEMA,
         )
     except Exception:
         return None

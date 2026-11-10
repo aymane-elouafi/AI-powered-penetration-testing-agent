@@ -59,6 +59,14 @@ class Scope:
             raw=data,
         )
 
+    @property
+    def allow_remote_llm(self) -> bool:
+        """Whether the agent may send target data to a REMOTE model (OpenRouter/OmniRoute).
+        Off by default: the local model keeps everything on the laptop. Turn on per engagement
+        with `llm: {allow_remote: true}` in the scope file when you accept that evidence about
+        the target leaves the machine."""
+        return bool((self.raw.get("llm") or {}).get("allow_remote", False))
+
     # ---- the checks everything else relies on ----
 
     def contains(self, target: str) -> bool:

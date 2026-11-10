@@ -15,11 +15,47 @@ DB_PATH = DATA_DIR / "recon.sqlite"     # state map + knowledge base + audit log
 for _d in (DATA_DIR, REPORTS_DIR, RUNS_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 
-# Local LLM, talked to over the OpenAI-compatible API so the model can be swapped.
-# LM Studio defaults to :1234; Ollama is :11434. Model-agnostic on purpose.
-LLM_BASE_URL = os.environ.get("RECON_LLM_URL", "http://127.0.0.1:1234/v1")
-LLM_MODEL = os.environ.get("RECON_LLM_MODEL", "huihui-qwythos-9b-claude-mythos-5-1m-abliterated")
-LLM_API_KEY = os.environ.get("RECON_LLM_KEY", "lm-studio")  # LM Studio ignores the value
+# The brain, talked to over the OpenAI-compatible API so the model can be swapped freely.
+# Named PROFILES let you point the same agent at a local model or a hosted router without
+# touching code — pick one with RECON_LLM_PROFILE (or `llm.profile` in the scope file).
+#   local      LM Studio / Ollama on this laptop (default; nothing leaves the machine)
+#   openrouter https://openrouter.ai  (set OPENROUTER_API_KEY, RECON_LLM_MODEL)
+#   omniroute  an OmniRoute gateway   (set OMNIROUTE_API_KEY, RECON_OMNIROUTE_URL, RECON_LLM_MODEL)
+# A remote profile only runs when the scope allows it (llm.allow_remote), because the agent
+# sends evidence about the target to the model. Keys come from the environment, never stored.
+LLM_PROFILE = os.environ.get("RECON_LLM_PROFILE", "local")
+
+LLM_PROFILES = {
+    "local": {
+        "base_url": os.environ.get("RECON_LLM_URL", "http://127.0.0.1:1234/v1"),
+        "model": os.environ.get("RECON_LLM_MODEL", "huihui-qwythos-9b-claude-mythos-5-1m-abliterated"),
+        "api_key": os.environ.get("RECON_LLM_KEY", "lm-studio"),  # LM Studio ignores the value
+        "remote": False,
+        # A reasoning model otherwise burns the whole budget on hidden reasoning and returns
+        # empty content; "none" makes it answer directly and fast. Harmless to non-reasoners.
+        "extra": {"reasoning_effort": "none"},
+    },
+    "openrouter": {
+        "base_url": os.environ.get("RECON_OPENROUTER_URL", "https://openrouter.ai/api/v1"),
+        "model": os.environ.get("RECON_LLM_MODEL", "anthropic/claude-sonnet-4.5"),
+        "api_key": os.environ.get("OPENROUTER_API_KEY", ""),
+        "remote": True,
+        "extra": {},
+    },
+    "omniroute": {
+        "base_url": os.environ.get("RECON_OMNIROUTE_URL", "http://127.0.0.1:8080/v1"),
+        "model": os.environ.get("RECON_LLM_MODEL", ""),
+        "api_key": os.environ.get("OMNIROUTE_API_KEY", ""),
+        "remote": True,
+        "extra": {},
+    },
+}
+
+# Back-compat aliases (older code/tests read these names for the active profile).
+_P = LLM_PROFILES.get(LLM_PROFILE, LLM_PROFILES["local"])
+LLM_BASE_URL = _P["base_url"]
+LLM_MODEL = _P["model"]
+LLM_API_KEY = _P["api_key"]
 LLM_CONTEXT = int(os.environ.get("RECON_LLM_CTX", "16384"))
 LLM_TEMPERATURE = float(os.environ.get("RECON_LLM_TEMP", "0.2"))
 LLM_TIMEOUT_S = int(os.environ.get("RECON_LLM_TIMEOUT", "600"))
