@@ -1,0 +1,83 @@
+QUERY: samba
+
+Matching Modules
+================
+
+   #   Full Name                                                    Disclosure Date  Rank       Check  Name
+   -   ---------                                                    ---------------  ----       -----  ----
+   0   exploit/unix/webapp/citrix_access_gateway_exec               2010-12-21       excellent  Yes    Citrix Access Gateway Command Execution
+   1   exploit/windows/license/calicclnt_getconfig                  2005-03-02       average    No     Computer Associates License Client GETCONFIG Overflow
+   2     \_ target: Automatic                                       .                .          .      .
+   3     \_ target: Windows 2000 English                            .                .          .      .
+   4     \_ target: Windows XP English SP0-1                        .                .          .      .
+   5     \_ target: Windows XP English SP2                          .                .          .      .
+   6     \_ target: Windows 2003 English SP0                        .                .          .      .
+   7   exploit/unix/misc/distcc_exec                                2002-02-01       excellent  Yes    DistCC Daemon Command Execution
+   8   exploit/windows/smb/group_policy_startup                     2015-01-26       manual     No     Group Policy Script Execution From Shared Resource
+   9     \_ target: Windows x86                                     .                .          .      .
+   10    \_ target: Windows x64                                     .                .          .      .
+   11  exploit/windows/fileformat/ms14_060_sandworm                 2014-10-14       excellent  No     MS14-060 Microsoft Windows OLE Package Manager Code Execution
+   12  exploit/unix/http/quest_kace_systems_management_rce          2018-05-31       excellent  Yes    Quest KACE Systems Management Command Injection
+   13  exploit/multi/samba/usermap_script                           2007-05-14       excellent  No     Samba "username map script" Command Execution
+   14  exploit/multi/samba/nttrans                                  2003-04-07       average    No     Samba 2.2.2 - 2.2.6 nttrans Buffer Overflow
+   15  exploit/linux/samba/setinfopolicy_heap                       2012-04-10       normal     Yes    Samba SetInformationPolicy AuditEventsInfo Heap Overflow
+   16    \_ target: 2:3.5.11~dfsg-1ubuntu2 on Ubuntu Server 11.10   .                .          .      .
+   17    \_ target: 2:3.5.8~dfsg-1ubuntu2 on Ubuntu Server 11.10    .                .          .      .
+   18    \_ target: 2:3.5.8~dfsg-1ubuntu2 on Ubuntu Server 11.04    .                .          .      .
+   19    \_ target: 2:3.5.4~dfsg-1ubuntu8 on Ubuntu Server 10.10    .                .          .      .
+   20    \_ target: 2:3.5.6~dfsg-3squeeze6 on Debian Squeeze        .                .          .      .
+   21    \_ target: 3.5.10-0.107.el5 on CentOS 5                    .                .          .      .
+   22  exploit/linux/samba/chain_reply                              2010-06-16       good       No     Samba chain_reply Memory Corruption (Linux x86)
+   23    \_ target: Linux (Debian5 3.2.5-4lenny6)                   .                .          .      .
+   24    \_ target: Debugging Target                                .                .          .      .
+   25  exploit/linux/samba/is_known_pipename                        2017-03-24       excellent  Yes    Samba is_known_pipename() Arbitrary Module Load
+   26    \_ target: Automatic (Interact)                            .                .          .      .
+   27    \_ target: Automatic (Command)                             .                .          .      .
+   28    \_ target: Linux x86                                       .                .          .      .
+   29    \_ target: Linux x86_64                                    .                .          .      .
+   30    \_ target: Linux ARM (LE)                                  .                .          .      .
+   31    \_ target: Linux ARM64                                     .                .          .      .
+   32    \_ target: Linux MIPS                                      .                .          .      .
+   33    \_ target: Linux MIPSLE                                    .                .          .      .
+   34    \_ target: Linux MIPS64                                    .                .          .      .
+   35    \_ target: Linux MIPS64LE                                  .                .          .      .
+   36    \_ target: Linux PPC                                       .                .          .      .
+   37    \_ target: Linux PPC64                                     .                .          .      .
+   38    \_ target: Linux PPC64 (LE)                                .                .          .      .
+   39    \_ target: Linux SPARC                                     .                .          .      .
+   40    \_ target: Linux SPARC64                                   .                .          .      .
+   41    \_ target: Linux s390x                                     .                .          .      .
+   42  exploit/linux/samba/lsa_transnames_heap                      2007-05-14       good       Yes    Samba lsa_io_trans_names Heap Overflow
+   43    \_ target: Linux vsyscall                                  .                .          .      .
+   44    \_ target: Linux Heap Brute Force (Debian/Ubuntu)          .                .          .      .
+   45    \_ target: Linux Heap Brute Force (Gentoo)                 .                .          .      .
+   46    \_ target: Linux Heap Brute Force (Mandriva)               .                .          .      .
+   47    \_ target: Linux Heap Brute Force (RHEL/CentOS)            .                .          .      .
+   48    \_ target: Linux Heap Brute Force (SUSE)                   .                .          .      .
+   49    \_ target: Linux Heap Brute Force (Slackware)              .                .          .      .
+   50    \_ target: Linux Heap Brute Force (OpenWRT MIPS)           .                .          .      .
+   51    \_ target: DEBUG                                           .                .          .      .
+   52  exploit/osx/samba/lsa_transnames_heap                        2007-05-14       average    No     Samba lsa_io_trans_names Heap Overflow
+   53    \_ target: Automatic                                       .                .          .      .
+   54    \_ target: Mac OS X 10.4.x x86 Samba 3.0.10                .                .          .      .
+   55    \_ target: Mac OS X 10.4.x PPC Samba 3.0.10                .                .          .      .
+   56    \_ target: DEBUG                                           .                .          .      .
+   57  exploit/solaris/samba/lsa_transnames_heap                    2007-05-14       average    No     Samba lsa_io_trans_names Heap Overflow
+   58    \_ target: Solaris 8/9/10 x86 Samba 3.0.21-3.0.24          .                .          .      .
+   59    \_ target: Solaris 8/9/10 SPARC Samba 3.0.21-3.0.24        .                .          .      .
+   60    \_ target: DEBUG                                           .                .          .      .
+   61  exploit/freebsd/samba/trans2open                             2003-04-07       great      No     Samba trans2open Overflow (*BSD x86)
+   62  exploit/linux/samba/trans2open                               2003-04-07       great      No     Samba trans2open Overflow (Linux x86)
+   63  exploit/osx/samba/trans2open                                 2003-04-07       great      No     Samba trans2open Overflow (Mac OS X PPC)
+   64  exploit/solaris/samba/trans2open                             2003-04-07       great      No     Samba trans2open Overflow (Solaris SPARC)
+   65    \_ target: Samba 2.2.x - Solaris 9 (sun4u) - Bruteforce    .                .          .      .
+   66    \_ target: Samba 2.2.x - Solaris 7/8 (sun4u) - Bruteforce  .                .          .      .
+   67  exploit/windows/http/sambar6_search_results                  2003-06-21       normal     Yes    Sambar 6 Search Results Buffer Overflow
+   68    \_ target: Automatic                                       .                .          .      .
+   69    \_ target: Windows 2000                                    .                .          .      .
+   70    \_ target: Windows XP                                      .                .          .      .
+
+
+Interact with a module by name or index. For example info 70, use 70 or use exploit/windows/http/sambar6_search_results
+After interacting with a module you can manually set a TARGET with set TARGET 'Windows XP'
+

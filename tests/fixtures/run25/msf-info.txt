@@ -1,0 +1,523 @@
+
+       Name: Samba trans2open Overflow (*BSD x86)
+     Module: exploit/freebsd/samba/trans2open
+   Platform: BSD
+       Arch: x86
+ Privileged: Yes
+    License: Metasploit Framework License (BSD)
+       Rank: Great
+  Disclosed: 2003-04-07
+
+Provided by:
+  hdm <x@hdm.io>
+  jduck <jduck@metasploit.com>
+
+Module side effects:
+ ioc-in-logs
+
+Module stability:
+ crash-service-restarts
+
+Module reliability:
+ repeatable-session
+
+Available targets:
+      Id  Name
+      --  ----
+  =>  0   Samba 2.2.x - Bruteforce
+
+Check supported:
+  No
+
+Basic options:
+  Name    Current Setting  Required  Description
+  ----    ---------------  --------  -----------
+  RHOSTS                   yes       The target host(s), see https://docs.metasploit.com/docs/using-metasploit/basics/using-metasploit.html
+  RPORT   139              yes       The target port (TCP)
+
+Payload information:
+  Space: 1024
+  Avoid: 1 characters
+
+Description:
+  This exploits the buffer overflow found in Samba versions
+  2.2.0 to 2.2.8. This particular module is capable of
+  exploiting the flaw on x86 Linux systems that do not
+  have the noexec stack option set.
+
+References:
+  https://nvd.nist.gov/vuln/detail/CVE-2003-0201
+  OSVDB (4469)
+  http://www.securityfocus.com/bid/7294
+  https://seclists.org/bugtraq/2003/Apr/103
+
+Also known as:
+  ECHOWRECKER
+
+
+View the full module info with the info -d command.
+
+
+       Name: Samba chain_reply Memory Corruption (Linux x86)
+     Module: exploit/linux/samba/chain_reply
+   Platform: Linux
+       Arch: 
+ Privileged: Yes
+    License: Metasploit Framework License (BSD)
+       Rank: Good
+  Disclosed: 2010-06-16
+
+Provided by:
+  Jun Mao
+  jduck <jduck@metasploit.com>
+
+Module side effects:
+ ioc-in-logs
+
+Module stability:
+ crash-service-restarts
+
+Module reliability:
+ unreliable-session
+
+Available targets:
+      Id  Name
+      --  ----
+  =>  0   Linux (Debian5 3.2.5-4lenny6)
+      1   Debugging Target
+
+Check supported:
+  No
+
+Basic options:
+  Name    Current Setting  Required  Description
+  ----    ---------------  --------  -----------
+  RHOSTS                   yes       The target host(s), see https://docs.metasploit.com/docs/using-metasploit/basics/using-metasploit.html
+  RPORT   139              yes       The target port (TCP)
+
+Payload information:
+  Space: 1536
+  Avoid: 0 characters
+
+Description:
+  This exploits a memory corruption vulnerability present in Samba versions
+  prior to 3.3.13. When handling chained response packets, Samba fails to validate
+  the offset value used when building the next part. By setting this value to a
+  number larger than the destination buffer size, an attacker can corrupt memory.
+  Additionally, setting this value to a value smaller than 'smb_wct' (0x24) will
+  cause the header of the input buffer chunk to be corrupted.
+
+  After close inspection, it appears that 3.0.x versions of Samba are not
+  exploitable. Since they use an "InputBuffer" size of 0x20441, an attacker cannot
+  cause memory to be corrupted in an exploitable way. It is possible to corrupt the
+  heap header of the "InputBuffer", but it didn't seem possible to get the chunk
+  to be processed again prior to process exit.
+
+  In order to gain code execution, this exploit attempts to overwrite a "talloc
+  chunk" destructor function pointer.
+
+  This particular module is capable of exploiting the flaw on x86 Linux systems
+  that do not have the nx memory protection.
+
+  NOTE: It is possible to make exploitation attempts indefinitely since Samba forks
+  for user sessions in the default configuration.
+
+References:
+  https://nvd.nist.gov/vuln/detail/CVE-2010-2063
+  OSVDB (65518)
+  http://labs.idefense.com/intelligence/vulnerabilities/display.php?id=873
+
+
+View the full module info with the info -d command.
+
+
+       Name: Samba is_known_pipename() Arbitrary Module Load
+     Module: exploit/linux/samba/is_known_pipename
+   Platform: Linux, Unix
+       Arch: cmd, x86, x64, armle, aarch64, mips, mipsle, mips64, mips64le, ppc, ppc64, ppc64le, sparc, sparc64, zarch
+ Privileged: Yes
+    License: Metasploit Framework License (BSD)
+       Rank: Excellent
+  Disclosed: 2017-03-24
+
+Provided by:
+  steelo <knownsteelo@gmail.com>
+  hdm <x@hdm.io>
+  bcoles <bcoles@gmail.com>
+
+Module side effects:
+ ioc-in-logs
+
+Module stability:
+ crash-safe
+
+Module reliability:
+ repeatable-session
+
+Available targets:
+      Id  Name
+      --  ----
+  =>  0   Automatic (Interact)
+      1   Automatic (Command)
+      2   Linux x86
+      3   Linux x86_64
+      4   Linux ARM (LE)
+      5   Linux ARM64
+      6   Linux MIPS
+      7   Linux MIPSLE
+      8   Linux MIPS64
+      9   Linux MIPS64LE
+      10  Linux PPC
+      11  Linux PPC64
+      12  Linux PPC64 (LE)
+      13  Linux SPARC
+      14  Linux SPARC64
+      15  Linux s390x
+
+Check supported:
+  Yes
+
+Basic options:
+  Name            Current Setting  Required  Description
+  ----            ---------------  --------  -----------
+  RHOSTS                           yes       The target host(s), see https://docs.metasploit.com/docs/using-metasploit/basics/using-metasploit.html
+  RPORT           445              yes       The SMB service port (TCP)
+  SMB_FOLDER                       no        The directory to use within the writeable SMB share
+  SMB_SHARE_NAME                   no        The name of the SMB share containing a writeable directory
+
+Payload information:
+  Space: 9000
+
+Description:
+  This module triggers an arbitrary shared library load vulnerability
+  in Samba versions 3.5.0 to 4.4.14, 4.5.10, and 4.6.4. This module
+  requires valid credentials, a writeable folder in an accessible share,
+  and knowledge of the server-side path of the writeable folder. In
+  some cases, anonymous access combined with common filesystem locations
+  can be used to automatically exploit this vulnerability.
+
+References:
+  https://nvd.nist.gov/vuln/detail/CVE-2017-7494
+  https://www.samba.org/samba/security/CVE-2017-7494.html
+  https://attack.mitre.org/techniques/T1083/
+  https://attack.mitre.org/techniques/T1135/
+  https://attack.mitre.org/techniques/T1592/002/
+  https://attack.mitre.org/techniques/T1055/001/
+
+
+View the full module info with the info -d command.
+
+
+       Name: Samba lsa_io_trans_names Heap Overflow
+     Module: exploit/linux/samba/lsa_transnames_heap
+   Platform: Linux
+       Arch: x86, mipsbe
+ Privileged: Yes
+    License: Metasploit Framework License (BSD)
+       Rank: Good
+  Disclosed: 2007-05-14
+
+Provided by:
+  Ramon de C Valle <rcvalle@metasploit.com>
+  Adriano Lima <adriano@risesecurity.org>
+  hdm <x@hdm.io>
+
+Module side effects:
+ ioc-in-logs
+
+Module stability:
+ crash-service-restarts
+
+Module reliability:
+ repeatable-session
+
+Available targets:
+      Id  Name
+      --  ----
+  =>  0   Linux vsyscall
+      1   Linux Heap Brute Force (Debian/Ubuntu)
+      2   Linux Heap Brute Force (Gentoo)
+      3   Linux Heap Brute Force (Mandriva)
+      4   Linux Heap Brute Force (RHEL/CentOS)
+      5   Linux Heap Brute Force (SUSE)
+      6   Linux Heap Brute Force (Slackware)
+      7   Linux Heap Brute Force (OpenWRT MIPS)
+      8   DEBUG
+
+Check supported:
+  Yes
+
+Basic options:
+  Name     Current Setting  Required  Description
+  ----     ---------------  --------  -----------
+  RHOSTS                    yes       The target host(s), see https://docs.metasploit.com/docs/using-metasploit/basics/using-metasploit.html
+  RPORT    445              yes       The SMB service port (TCP)
+  SMBPIPE  LSARPC           yes       The pipe name to use
+
+Payload information:
+  Space: 1024
+
+Description:
+  This module triggers a heap overflow in the LSA RPC service
+  of the Samba daemon. This module uses the TALLOC chunk overwrite
+  method (credit Ramon and Adriano), which only works with Samba
+  versions 3.0.21-3.0.24. Additionally, this module will not work
+  when the Samba "log level" parameter is higher than "2".
+
+References:
+  https://nvd.nist.gov/vuln/detail/CVE-2007-2446
+  OSVDB (34699)
+
+
+View the full module info with the info -d command.
+
+
+       Name: Samba SetInformationPolicy AuditEventsInfo Heap Overflow
+     Module: exploit/linux/samba/setinfopolicy_heap
+   Platform: Linux, Unix
+       Arch: x86
+ Privileged: Yes
+    License: Metasploit Framework License (BSD)
+       Rank: Normal
+  Disclosed: 2012-04-10
+
+Provided by:
+  Unknown
+  blasty
+  mephos
+  sinn3r <sinn3r@metasploit.com>
+  juan vazquez <juan.vazquez@metasploit.com>
+
+Module side effects:
+ ioc-in-logs
+
+Module stability:
+ crash-service-restarts
+
+Module reliability:
+ unreliable-session
+
+Available targets:
+      Id  Name
+      --  ----
+  =>  0   2:3.5.11~dfsg-1ubuntu2 on Ubuntu Server 11.10
+      1   2:3.5.8~dfsg-1ubuntu2 on Ubuntu Server 11.10
+      2   2:3.5.8~dfsg-1ubuntu2 on Ubuntu Server 11.04
+      3   2:3.5.4~dfsg-1ubuntu8 on Ubuntu Server 10.10
+      4   2:3.5.6~dfsg-3squeeze6 on Debian Squeeze
+      5   3.5.10-0.107.el5 on CentOS 5
+
+Check supported:
+  Yes
+
+Basic options:
+  Name        Current Setting  Required  Description
+  ----        ---------------  --------  -----------
+  RHOSTS                       yes       The target host(s), see https://docs.metasploit.com/docs/using-metasploit/basics/using-metasploit.html
+  RPORT       445              yes       The SMB service port (TCP)
+  StartBrute                   no        Start Address For Brute Forcing
+  StopBrute                    no        Stop Address For Brute Forcing
+
+Payload information:
+  Space: 600
+
+Description:
+  This module triggers a vulnerability in the LSA RPC service of the Samba daemon
+  because of an error on the PIDL auto-generated code. Making a specially crafted
+  call to SetInformationPolicy to set a PolicyAuditEventsInformation allows to
+  trigger a heap overflow and finally execute arbitrary code with root privileges.
+
+  The module uses brute force to guess the stackpivot/rop chain or the system()
+  address and redirect flow there in order to bypass NX. The start and stop addresses
+  for brute forcing have been calculated empirically. On the other hand the module
+  provides the StartBrute and StopBrute which allow the user to configure his own
+  addresses.
+
+References:
+  https://nvd.nist.gov/vuln/detail/CVE-2012-1182
+  OSVDB (81303)
+  http://www.securityfocus.com/bid/52973
+  http://www.zerodayinitiative.com/advisories/ZDI-12-069
+
+
+View the full module info with the info -d command.
+
+
+       Name: Samba trans2open Overflow (Linux x86)
+     Module: exploit/linux/samba/trans2open
+   Platform: Linux
+       Arch: 
+ Privileged: Yes
+    License: Metasploit Framework License (BSD)
+       Rank: Great
+  Disclosed: 2003-04-07
+
+Provided by:
+  hdm <x@hdm.io>
+  jduck <jduck@metasploit.com>
+
+Module side effects:
+ ioc-in-logs
+
+Module stability:
+ crash-service-restarts
+
+Module reliability:
+ repeatable-session
+
+Available targets:
+      Id  Name
+      --  ----
+  =>  0   Samba 2.2.x - Bruteforce
+
+Check supported:
+  No
+
+Basic options:
+  Name    Current Setting  Required  Description
+  ----    ---------------  --------  -----------
+  RHOSTS                   yes       The target host(s), see https://docs.metasploit.com/docs/using-metasploit/basics/using-metasploit.html
+  RPORT   139              yes       The target port (TCP)
+
+Payload information:
+  Space: 1024
+  Avoid: 1 characters
+
+Description:
+  This exploits the buffer overflow found in Samba versions
+  2.2.0 to 2.2.8. This particular module is capable of
+  exploiting the flaw on x86 Linux systems that do not
+  have the noexec stack option set.
+
+  NOTE: Some older versions of RedHat do not seem to be vulnerable
+  since they apparently do not allow anonymous access to IPC.
+
+References:
+  https://nvd.nist.gov/vuln/detail/CVE-2003-0201
+  OSVDB (4469)
+  http://www.securityfocus.com/bid/7294
+  https://seclists.org/bugtraq/2003/Apr/103
+
+Also known as:
+  ECHOWRECKER
+
+
+View the full module info with the info -d command.
+
+
+       Name: Samba 2.2.2 - 2.2.6 nttrans Buffer Overflow
+     Module: exploit/multi/samba/nttrans
+   Platform: Linux
+       Arch: x86
+ Privileged: Yes
+    License: Metasploit Framework License (BSD)
+       Rank: Average
+  Disclosed: 2003-04-07
+
+Provided by:
+  hdm <x@hdm.io>
+
+Module side effects:
+ unknown-side-effects
+
+Module stability:
+ unknown-stability
+
+Module reliability:
+ unknown-reliability
+
+Available targets:
+      Id  Name
+      --  ----
+  =>  0   Samba 2.2.x Linux x86
+
+Check supported:
+  No
+
+Basic options:
+  Name    Current Setting  Required  Description
+  ----    ---------------  --------  -----------
+  RHOSTS                   yes       The target host(s), see https://docs.metasploit.com/docs/using-metasploit/basics/using-metasploit.html
+  RPORT   139              yes       The target port (TCP)
+
+Payload information:
+  Space: 1024
+  Avoid: 1 characters
+
+Description:
+  This module attempts to exploit a buffer overflow vulnerability present in
+  versions 2.2.2 through 2.2.6 of Samba.
+
+  The Samba developers report this as:
+  "Bug in the length checking for encrypted password change requests from clients."
+
+  The bug was discovered and reported by the Debian Samba Maintainers.
+
+References:
+  https://nvd.nist.gov/vuln/detail/CVE-2002-1318
+  OSVDB (14525)
+  http://www.securityfocus.com/bid/6210
+  http://www.samba.org/samba/history/samba-2.2.7a.html
+
+
+View the full module info with the info -d command.
+
+
+       Name: Samba "username map script" Command Execution
+     Module: exploit/multi/samba/usermap_script
+   Platform: Unix
+       Arch: cmd
+ Privileged: Yes
+    License: Metasploit Framework License (BSD)
+       Rank: Excellent
+  Disclosed: 2007-05-14
+
+Provided by:
+  jduck <jduck@metasploit.com>
+
+Module side effects:
+ unknown-side-effects
+
+Module stability:
+ unknown-stability
+
+Module reliability:
+ unknown-reliability
+
+Available targets:
+      Id  Name
+      --  ----
+  =>  0   Automatic
+
+Check supported:
+  No
+
+Basic options:
+  Name    Current Setting  Required  Description
+  ----    ---------------  --------  -----------
+  RHOSTS                   yes       The target host(s), see https://docs.metasploit.com/docs/using-metasploit/basics/using-metasploit.html
+  RPORT   139              yes       The target port (TCP)
+
+Payload information:
+  Space: 1024
+
+Description:
+  This module exploits a command execution vulnerability in Samba
+  versions 3.0.20 through 3.0.25rc3 when using the non-default
+  "username map script" configuration option. By specifying a username
+  containing shell meta characters, attackers can execute arbitrary
+  commands.
+
+  No authentication is needed to exploit this vulnerability since
+  this option is used to map usernames prior to authentication!
+
+References:
+  https://nvd.nist.gov/vuln/detail/CVE-2007-2447
+  OSVDB (34700)
+  http://www.securityfocus.com/bid/23972
+  http://labs.idefense.com/intelligence/vulnerabilities/display.php?id=534
+  http://samba.org/samba/security/CVE-2007-2447.html
+
+
+View the full module info with the info -d command.
+

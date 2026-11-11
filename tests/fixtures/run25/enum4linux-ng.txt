@@ -1,0 +1,217 @@
+[92mENUM4LINUX - next generation (v1.3.10)[0m
+
+ ==========================
+|    Target Information    |
+ ==========================
+[94m[*] Target ........... 172.16.148.152[0m
+[94m[*] Username ......... ''[0m
+[94m[*] Random Username .. 'ajnrbbba'[0m
+[94m[*] Password ......... ''[0m
+[94m[*] Timeout .......... 10 second(s)[0m
+
+ =======================================
+|    Listener Scan on 172.16.148.152    |
+ =======================================
+[94m[*] Checking LDAP[0m
+[91m[-] Could not connect to LDAP on 389/tcp: connection refused[0m
+[94m[*] Checking LDAPS[0m
+[91m[-] Could not connect to LDAPS on 636/tcp: connection refused[0m
+[94m[*] Checking SMB[0m
+[91m[-] Could not connect to SMB on 445/tcp: connection refused[0m
+[94m[*] Checking SMB over NetBIOS[0m
+[92m[+] SMB over NetBIOS is accessible on 139/tcp[0m
+
+ =============================================================
+|    NetBIOS Names and Workgroup/Domain for 172.16.148.152    |
+ =============================================================
+[92m[+] Got domain/workgroup name: MYGROUP[0m
+[92m[+] Full NetBIOS names information:
+- KIOPTRIX        <00> -         B <ACTIVE>  Workstation Service
+- KIOPTRIX        <03> -         B <ACTIVE>  Messenger Service
+- KIOPTRIX        <20> -         B <ACTIVE>  File Server Service
+- ..__MSBROWSE__. <01> - <GROUP> B <ACTIVE>  Master Browser
+- MYGROUP         <00> - <GROUP> B <ACTIVE>  Domain/Workgroup Name
+- MYGROUP         <1d> -         B <ACTIVE>  Master Browser
+- MYGROUP         <1e> - <GROUP> B <ACTIVE>  Browser Service Elections
+- MAC Address = 00-00-00-00-00-00[0m
+
+ ===========================================
+|    SMB Dialect Check on 172.16.148.152    |
+ ===========================================
+[94m[*] Trying on 139/tcp[0m
+[92m[+] Supported dialects and settings:
+Supported dialects:
+  SMB 1.0: true
+  SMB 2.0.2: false
+  SMB 2.1: false
+  SMB 3.0: false
+  SMB 3.1.1: false
+Preferred dialect: SMB 1.0
+SMB1 only: true
+SMB signing required: false[0m
+[94m[*] Enforcing legacy SMBv1 for further enumeration[0m
+
+ =============================================================
+|    Domain Information via SMB session for 172.16.148.152    |
+ =============================================================
+[94m[*] Enumerating via unauthenticated SMB session on 139/tcp[0m
+[92m[+] Found domain information via SMB
+NetBIOS computer name: ''
+NetBIOS domain name: MYGROUP
+DNS domain: ''
+FQDN: ''
+Derived membership: workgroup member
+Derived domain: MYGROUP[0m
+
+ ===========================================
+|    RPC Session Check on 172.16.148.152    |
+ ===========================================
+[94m[*] Check for anonymous access (null session)[0m
+[92m[+] Server allows authentication via username '' and password ''[0m
+[94m[*] Check for guest access[0m
+[91m[-] Could not establish guest session: STATUS_ACCESS_DENIED[0m
+
+ =====================================================
+|    Domain Information via RPC for 172.16.148.152    |
+ =====================================================
+[92m[+] Domain: MYGROUP[0m
+[92m[+] Domain SID: NULL SID[0m
+[92m[+] Membership: workgroup member[0m
+
+ =================================================
+|    OS Information via RPC for 172.16.148.152    |
+ =================================================
+[94m[*] Enumerating via unauthenticated SMB session on 139/tcp[0m
+[92m[+] Found OS information via SMB[0m
+[94m[*] Enumerating via 'srvinfo'[0m
+[92m[+] Found OS information via 'srvinfo'[0m
+[92m[+] After merging OS information we have the following result:
+OS: Linux/Unix (Samba 2.2.1a)
+OS version: '4.5'
+OS release: not supported
+OS build: not supported
+Native OS: Unix
+Native LAN manager: Samba 2.2.1a
+Platform id: '500'
+Server type: '0x9a03'
+Server type string: Wk Sv PrQ Unx NT SNT Samba Server[0m
+
+ =======================================
+|    Users via RPC on 172.16.148.152    |
+ =======================================
+[94m[*] Enumerating users via 'querydispinfo'[0m
+[91m[-] Could not find users via 'querydispinfo': STATUS_INVALID_PARAMETER[0m
+[94m[*] Enumerating users via 'enumdomusers'[0m
+[92m[+] Found 0 user(s) via 'enumdomusers'[0m
+
+ ========================================
+|    Groups via RPC on 172.16.148.152    |
+ ========================================
+[94m[*] Enumerating local groups[0m
+[92m[+] Found 13 group(s) via 'enumalsgroups domain'[0m
+[94m[*] Enumerating builtin groups[0m
+[92m[+] Found 9 group(s) via 'enumalsgroups builtin'[0m
+[94m[*] Enumerating domain groups[0m
+[92m[+] Found 2 group(s) via 'enumdomgroups'[0m
+[92m[+] After merging groups results we have 24 group(s) total:
+'1007':
+  groupname: sys
+  type: local
+'1011':
+  groupname: tty
+  type: local
+'1013':
+  groupname: disk
+  type: local
+'1017':
+  groupname: mem
+  type: local
+'1019':
+  groupname: kmem
+  type: local
+'1021':
+  groupname: wheel
+  type: local
+'1031':
+  groupname: man
+  type: local
+'1039':
+  groupname: floppy
+  type: local
+'1043':
+  groupname: slocate
+  type: local
+'1045':
+  groupname: utmp
+  type: local
+'1081':
+  groupname: dip
+  type: local
+'1109':
+  groupname: lock
+  type: local
+'1201':
+  groupname: users
+  type: local
+'512':
+  groupname: Domain Admins
+  type: domain
+'513':
+  groupname: Domain Users
+  type: domain
+'544':
+  groupname: Administrators
+  type: builtin
+'545':
+  groupname: Users
+  type: builtin
+'546':
+  groupname: Guests
+  type: builtin
+'547':
+  groupname: Power Users
+  type: builtin
+'548':
+  groupname: Account Operators
+  type: builtin
+'549':
+  groupname: System Operators
+  type: builtin
+'550':
+  groupname: Print Operators
+  type: builtin
+'551':
+  groupname: Backup Operators
+  type: builtin
+'552':
+  groupname: Replicator
+  type: builtin[0m
+
+ ========================================
+|    Shares via RPC on 172.16.148.152    |
+ ========================================
+[94m[*] Enumerating shares[0m
+[92m[+] Found 2 share(s):
+ADMIN$:
+  comment: IPC Service (Samba Server)
+  type: IPC
+IPC$:
+  comment: IPC Service (Samba Server)
+  type: IPC[0m
+[94m[*] Testing share ADMIN$[0m
+[92m[+] Mapping: OK, Listing: WRONG PASSWORD[0m
+[94m[*] Testing share IPC$[0m
+[92m[+] Mapping: OK, Listing: NOT SUPPORTED[0m
+
+ ===========================================
+|    Policies via RPC for 172.16.148.152    |
+ ===========================================
+[94m[*] Trying port 139/tcp[0m
+[91m[-] SMB connection error on port 139/tcp: session failed[0m
+
+ ===========================================
+|    Printers via RPC for 172.16.148.152    |
+ ===========================================
+[92m[+] No printers returned (this is not an error)[0m
+
+Completed after 41.42 seconds

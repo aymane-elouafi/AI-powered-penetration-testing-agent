@@ -224,9 +224,12 @@ class Planner:
             items.append((self._enum_promise(svc), lambda h=host, s=svc: self._next_enum(h, s)))
 
         # Credential testing on an auth service — default creds + every cred/username found
-        # so far. Re-runs once when NEW credentials appear (reuse across services).
+        # so far. Re-runs once when NEW credentials appear (reuse across services). Waits until
+        # the service is enumerated (like the exploit path) so it doesn't fire at step 2 before
+        # we've even learned what's there — and so a user name harvested during enumeration is
+        # already in hand for the first spray.
         proto = creds.proto_for(svc.get("name"), svc.get("port"))
-        if proto:
+        if proto and all(self._is_enumerated(s) for s in host["services"]):
             rounds, last_n = self._cred_state.get(svc["id"], (0, -1))
             now_n = len(self.store.found_creds(self.run_id)) + len(self.store.found_usernames(self.run_id))
             if rounds == 0 or (now_n > last_n and rounds < 2):
@@ -432,6 +435,9 @@ class Planner:
             action["tool"], a.get("target", action.get("target", "")), a.get("port", ""),
             a.get("query", ""), a.get("module", ""), a.get("proto", ""), a.get("scripts", ""),
             a.get("users", ""), a.get("command", ""),
+            # payload + target index: the retry ladder re-runs the SAME module with a
+            # different payload/target, which must not look like a duplicate step.
+            a.get("payload", ""), a.get("tidx", ""),
         ))
 
     def _is_enumerated(self, svc) -> bool:
@@ -704,10 +710,10 @@ class Planner:
             if (payload, tidx) in tried:
                 continue
             lport = int(hyp["meta"].get("lport", 4444)) + len(tried)
-            meta = {**hyp["meta"], "tried": [list(x) for x in tried | {(payload, tidx)}]}
-            self.store.update_hypothesis(hyp["id"], status="testing", attempts=hyp["attempts"] + 1, meta=meta)
-            args = {"target": host["ip"], "module": hyp["ref"], "payload": payload,
-                    "lport": lport}
+            # Mark it testing so the frontier keeps picking this hypothesis; the attempt
+            # itself (tried/attempts/failure) is recorded by observe() AFTER it runs.
+            self.store.update_hypothesis(hyp["id"], status="testing")
+            args = {"target": host["ip"], "module": hyp["ref"], "payload": payload, "lport": lport}
             if ntargets > 1:
                 args["tidx"] = tidx
             why = (f"{hyp['evidence']}. Try {hyp['ref']}"
@@ -716,9 +722,32 @@ class Planner:
                    + f" on {host['ip']}:{svc['port']} (approval required).")
             self.on_event("thought", {"msg": f"Exploit plan: {hyp['ref']} — {hyp['evidence']} "
                                              f"(fit {hyp['meta'].get('fit')}, score {hyp['score']})"})
-            return self._mk("msf_exploit", args, why, source="hypothesis")
+            action = self._mk("msf_exploit", args, why, source="hypothesis")
+            action["hyp_id"] = hyp["id"]      # so observe() can record the outcome
+            return action
         self.store.update_hypothesis(hyp["id"], status="failed", last_failure="ladder exhausted")
         return None
+
+    def observe(self, action: dict, result: dict) -> None:
+        """Called by the engine after a step runs — the feedback loop. For an exploit, record
+        which payload/target was tried and classify the outcome (confirmed / failed / keep
+        climbing) so the next pass advances the ladder instead of repeating or giving up."""
+        if action.get("tool") != "msf_exploit" or action.get("hyp_id") is None:
+            return
+        hyp = next((h for h in self.store.hypotheses(self.run_id) if h["id"] == action["hyp_id"]), None)
+        if hyp is None:
+            return
+        payload, tidx = action["args"].get("payload", ""), action["args"].get("tidx", 0)
+        tried = [list(x) for x in {tuple(t) for t in hyp["meta"].get("tried", [])} | {(payload, tidx)}]
+        cls = "timeout" if result.get("status") == "timeout" else hypotheses.classify_failure(result.get("output", ""))
+        status = {"ok": "confirmed"}.get(cls)
+        if cls in ("not_vulnerable", "bad_module"):
+            status = "failed"     # this module is wrong; stop climbing it
+        fields = {"meta": {**hyp["meta"], "tried": tried},
+                  "attempts": (hyp["attempts"] or 0) + 1, "last_failure": "" if cls == "ok" else cls}
+        if status:
+            fields["status"] = status
+        self.store.update_hypothesis(hyp["id"], **fields)
 
     def _llm_next_move(self, state) -> dict | None:
         """The pentester brain. Once the mechanical frontier is exhausted, the LLM looks at

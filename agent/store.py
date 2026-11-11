@@ -173,6 +173,15 @@ class Store:
     def upsert_hypothesis(self, run_id, host_id, service_id, kind, ref, title, evidence,
                           score, status="open", meta=None) -> int:
         now = time.time()
+        meta = dict(meta or {})
+        # Carry the attempt history forward: the planner re-scores every pass and would
+        # otherwise overwrite `tried`, so the retry ladder forgot what it had already run.
+        old = self.db.execute("SELECT meta FROM hypotheses WHERE run_id=? AND service_id=? AND ref=?",
+                              (run_id, service_id or 0, ref)).fetchone()
+        if old:
+            old_meta = json.loads(old["meta"] or "{}")
+            if "tried" not in meta and old_meta.get("tried"):
+                meta["tried"] = old_meta["tried"]
         self.db.execute(
             """INSERT INTO hypotheses(run_id,host_id,service_id,kind,ref,title,evidence,score,status,meta,created,updated)
                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
@@ -182,7 +191,7 @@ class Store:
                              THEN hypotheses.status ELSE excluded.status END,
                  meta=excluded.meta, updated=excluded.updated""",
             (run_id, host_id, service_id or 0, kind, ref, title, evidence, score, status,
-             json.dumps(meta or {}), now, now))
+             json.dumps(meta), now, now))
         self.db.commit()
         return self.db.execute("SELECT id FROM hypotheses WHERE run_id=? AND service_id=? AND ref=?",
                                (run_id, service_id or 0, ref)).fetchone()["id"]

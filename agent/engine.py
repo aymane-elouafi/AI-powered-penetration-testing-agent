@@ -180,5 +180,11 @@ class Engine:
         kid = action.get("knowledge_id")
         if kid is not None:
             self.store.record_outcome(kid, worked=len(findings) >= 1)
+        # Let the planner react to how the step went — classify an exploit outcome, advance
+        # the retry ladder, learn a working fingerprint. Never let it break the run.
+        try:
+            planner.observe(action, result)
+        except Exception:  # noqa: BLE001
+            pass
         self.on_event("result", {"step": step, "tool": tool, "status": result["status"],
                                  "elapsed": result["elapsed"], "findings": len(findings)})
