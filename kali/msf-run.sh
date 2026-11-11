@@ -30,7 +30,9 @@ tcmd=""
 # AutoCheck/ForceExploit only matter for modules that ship a check (they print a harmless
 # "Unknown datastore option" on ones that don't). run -z backgrounds the session; sessions
 # -c runs a command on the command shell (lowercase -c == shell; -C would be Meterpreter).
-msfconsole -q -x "\
+# Hard time limit: a brute-force module (e.g. trans2open) with a wrong payload can otherwise
+# spin for many minutes. 150s is enough for the real modules to open a session.
+timeout --signal=KILL 150 msfconsole -q -x "\
 use $module; \
 $pcmd \
 $tcmd \
