@@ -50,6 +50,7 @@ class RunSession:
         self.pending: dict[int, Pending] = {}   # keyed by step
         self.run_id = None
         self.done = False
+        self.stop = False
 
     def emit(self, kind: str, data: dict) -> None:
         self.history.append({"kind": kind, "data": data, "t": time.time()})
@@ -150,7 +151,7 @@ def _run_engine(token: str, req: "StartReq") -> None:
 
     engine._execute = _execute
     try:
-        engine.run(approve_cb=approve_cb)
+        engine.run(approve_cb=approve_cb, should_stop=lambda: sess.stop)
     except Exception as e:
         sess.emit("error", {"msg": str(e)})
     finally:
@@ -208,6 +209,21 @@ def approve(token: str, step: int, d: Decision):
     p.approved = d.approved
     p.event.set()
     sess.emit("approval_done", {"step": step, "approved": d.approved})  # so a replay removes the card
+    return {"ok": True}
+
+
+@app.post("/api/runs/{token}/stop")
+def stop_run(token: str):
+    """Ask the run to stop after the current step. Also releases any approval the engine is
+    blocked on (as denied), so the thread doesn't hang waiting for a click."""
+    sess = SESSIONS.get(token)
+    if not sess:
+        raise HTTPException(404, "no such run")
+    sess.stop = True
+    for p in sess.pending.values():
+        p.approved = False
+        p.event.set()
+    sess.emit("thought", {"msg": "stop requested — finishing the current step…"})
     return {"ok": True}
 
 

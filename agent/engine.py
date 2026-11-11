@@ -31,8 +31,10 @@ class Engine:
         self.llm = llm
         self.on_event = on_event or (lambda kind, data: None)
 
-    def run(self, approve_cb: ApproveCb | None = None, manage_container=True, vpn_ovpn=None) -> int:
+    def run(self, approve_cb: ApproveCb | None = None, manage_container=True, vpn_ovpn=None,
+            should_stop: "Callable[[], bool] | None" = None) -> int:
         approve_cb = approve_cb or (lambda action: False)
+        should_stop = should_stop or (lambda: False)
         run_id = self.store.start_run(self.scope)
         self.on_event("run_start", {"run_id": run_id, "engagement": self.scope.engagement})
         if self.llm is not None:
@@ -58,13 +60,18 @@ class Engine:
 
         try:
             while step < self.scope.max_steps and time.time() < deadline:
+                if should_stop():
+                    self.on_event("idle", {"msg": "stopped by operator"})
+                    status = "stopped"
+                    break
                 action = planner.next_action()
                 if action is None:
                     self.on_event("idle", {"msg": "nothing left to do"})
                     break
                 step += 1
                 self._execute(step, action, sandbox, planner, approve_cb)
-            status = "done"
+            if status != "stopped":
+                status = "done"
         except KeyboardInterrupt:
             status = "aborted"
         finally:

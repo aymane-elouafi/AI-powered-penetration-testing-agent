@@ -11,7 +11,21 @@ const esc = (s) => String(s ?? "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<"
 const steps = {};  // step number -> { block, head, output }
 const PHASES = ["identify", "enumerate", "map-vulns", "exploit", "post", "follow-up"];
 
-function setStatus(s, text) { statusEl.className = "status " + s; statusEl.textContent = text || s; }
+function setStatus(s, text) {
+  statusEl.className = "status " + s;
+  statusEl.textContent = text || s;
+  const stop = $("#stop"); if (stop) stop.hidden = s !== "running";
+}
+
+(function () {
+  const stop = $("#stop");
+  if (stop) stop.onclick = async () => {
+    if (!token) return;
+    stop.disabled = true;
+    try { await fetch(`/api/runs/${token}/stop`, { method: "POST" }); } catch (e) {}
+    setTimeout(() => { stop.disabled = false; }, 2000);
+  };
+})();
 
 function markPhase(phase) {
   if (!phase) return;

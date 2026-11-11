@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>recon-agent</title>
-<link rel="stylesheet" href="/static/app.css?v=6">
+<link rel="stylesheet" href="/static/app.css?v=7">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.30.2/cytoscape.min.js"></script>
 </head>
 <body>
@@ -41,6 +41,7 @@
       </select>
     </label>
     <button id="start" type="submit">Start run</button>
+    <button id="stop" type="button" class="ghost" hidden>Stop</button>
     <a id="reports-link" href="/reports" target="_blank" rel="noopener">Reports</a>
     <span id="status" class="status idle">idle</span>
   </form>
@@ -96,6 +97,6 @@
   </section>
 </main>
 
-<script src="/static/app.js?v=6"></script>
+<script src="/static/app.js?v=7"></script>
 </body>
 </html>
