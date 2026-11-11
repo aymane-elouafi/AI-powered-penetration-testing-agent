@@ -628,11 +628,13 @@ class Planner:
         of giving up after one shot. Every attempt is approval-gated."""
         sid = svc["id"]
         host_id = self.store.resolve_context(self.run_id, host["ip"], None)[0]
-        if any(f["kind"] == "exploit-confirmed" and f["service_id"] == sid for f in state["findings"]):
-            for h in self.store.hypotheses(self.run_id):
-                if h["service_id"] == sid and h["status"] == "testing":
-                    self.store.update_hypothesis(h["id"], status="confirmed")
-            return None   # already in — nothing more to do on this service
+        # Once any exploit on this host has opened a shell, we own the box — stop proposing
+        # more. (The confirmed HYPOTHESIS is the reliable signal: the exploit-confirmed finding
+        # has no service_id because msf_exploit carries no port, so matching on it missed and
+        # the agent kept firing more modules after it already had root.)
+        if any(h["status"] == "confirmed" and h["host_id"] == host_id
+               for h in self.store.hypotheses(self.run_id)):
+            return None
 
         components = self._svc_components(svc)
         os_name = self._svc_os(svc)
