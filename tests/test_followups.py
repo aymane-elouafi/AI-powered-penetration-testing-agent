@@ -104,6 +104,17 @@ def test_doctor_returns_none_when_no_rule():
     assert doctor.repair(["nmap", "-sV", "10.10.10.5"], "Note: Host seems down") is None
 
 
+def test_looks_failed_catches_exit0_failures():
+    # the run-25 cases: nikto connect fail, and syntax/usage errors — all exited 0
+    assert doctor.looks_failed("+ [FAIL] Unable to connect to 172.16.148.152:443.")
+    assert doctor.looks_failed("ffuf: unknown option -badflag")
+    assert doctor.looks_failed("curl: (6) Could not resolve host: x")
+    # NOT failures: a tool that legitimately found nothing must stay 'done'
+    assert not doctor.looks_failed("")                       # cred_spray / searchsploit empty
+    assert not doctor.looks_failed("No results from search")
+    assert not doctor.looks_failed("[+] user:pass")
+
+
 def test_phase_labels():
     assert playbooks.phase_of("nmap_scan") == "identify"
     assert playbooks.phase_of("smb_enum") == "enumerate"

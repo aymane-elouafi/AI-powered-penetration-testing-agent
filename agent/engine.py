@@ -75,6 +75,37 @@ class Engine:
             self.on_event("run_end", {"run_id": run_id, "report": str(report)})
         return run_id
 
+    def _llm_repair(self, argv, output) -> "list[str] | None":
+        """Ask the model once to fix a command that failed, when no deterministic rule matched.
+        The reply must keep the same binary and pass the sandbox gate — it is a repair, not a
+        new action. None if there is no model or the reply is unusable."""
+        import shlex
+        from .sandbox import validate_argv
+        if self.llm is None:
+            return None
+        binary = argv[0].rsplit("/", 1)[-1]
+        sys = ("You fix a failed recon command. Reply ONLY JSON {\"command\":\"...\"} with the "
+               "corrected command. Keep the SAME program (" + binary + ") and the SAME target; "
+               "change only flags/arguments. No pipes or shell operators.")
+        user = f"Command:\n{' '.join(argv)}\n\nIt failed with:\n{(output or '')[:600]}\n\nCorrected command?"
+        try:
+            obj = self.llm.chat_json([{"role": "system", "content": sys},
+                                      {"role": "user", "content": user}], max_tokens=200, purpose="repair")
+        except Exception:  # noqa: BLE001
+            return None
+        cmd = (obj or {}).get("command", "")
+        try:
+            fixed = shlex.split(cmd)
+        except ValueError:
+            return None
+        if not fixed or fixed[0].rsplit("/", 1)[-1] != binary:
+            return None
+        try:
+            validate_argv(self.scope, fixed)   # same allowlist + scope + no-metachars gate
+        except Exception:  # noqa: BLE001
+            return None
+        return fixed
+
     def _execute(self, step, action, sandbox, planner, approve_cb) -> None:
         tool = action["tool"]
         # Gate. (The approval UI/event is raised by the approve_cb itself — the web layer
@@ -126,11 +157,16 @@ class Engine:
             self.on_event("blocked", {"step": step, "tool": tool, "reason": str(e)})
             return
 
-        # Command doctor: if the tool errored on a fixable problem (old SMB1/TLS, wrong
-        # scheme), repair the command once and re-run — like a human noticing the error.
-        if result["status"] == "error":
-            fixed = doctor.repair(argv, result["output"])
-            if fixed is not None:
+        # Command doctor: a tool that failed — whether it exited non-zero OR exited 0 with a
+        # usage/syntax/connect error in its output (which the old code accepted as "done") —
+        # gets ONE repair and re-run, like a human noticing the error. A known pattern is fixed
+        # deterministically; otherwise the LLM is asked for a corrected command, gated the same.
+        def _failed(r):
+            return r["status"] in ("error", "timeout") or doctor.looks_failed(r["output"], r["elapsed"])
+
+        if _failed(result):
+            fixed = doctor.repair(argv, result["output"]) or self._llm_repair(argv, result["output"])
+            if fixed is not None and fixed != argv:
                 fixed_cmd = " ".join(fixed)
                 self.on_event("thought", {"msg": f"Command failed; retrying with a fix: {fixed_cmd}"})
                 self.store.set_command(action_id, fixed_cmd)
@@ -142,6 +178,9 @@ class Engine:
                     self.store.finish_action(action_id, "blocked", summary=str(e))
                     self.on_event("blocked", {"step": step, "tool": tool, "reason": str(e)})
                     return
+            # Record an exit-0-but-failed step honestly, so it isn't filed as a clean success.
+            if _failed(result) and result["status"] == "done":
+                result["status"] = "failed"
 
         # Record raw result, then parse into findings.
         self.store.finish_action(action_id, result["status"], result["artifact"],

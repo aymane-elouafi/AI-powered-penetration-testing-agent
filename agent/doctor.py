@@ -77,6 +77,23 @@ def _ffuf_scheme(argv, out):
     return None
 
 
+# Concrete failure signatures in a tool's output. Deliberately NOT "empty output" — several
+# tools (cred_spray, searchsploit) are legitimately empty when they find nothing, and marking
+# those failed would send the engine chasing a non-problem.
+_FAILED = re.compile(
+    r"usage:|unknown (?:option|command|argument)|invalid (?:option|argument)|unrecognized argument|"
+    r"command not found|no such file|unable to connect|connection refused|"
+    r"could not (?:resolve|connect)|name or service not known|syntax error|"
+    r"\bfatal\b|panic:|Traceback \(most recent", re.I)
+
+
+def looks_failed(output: str, elapsed: float = 0) -> bool:
+    """True when a step that exited 0 actually failed (a usage/syntax message, or it could not
+    reach the target). Used so the engine records it as failed and tries a repair, instead of
+    filing a broken run as a clean 'done' (runs 22–25 did exactly that)."""
+    return bool(_FAILED.search(output or ""))
+
+
 def repair(argv: list[str], output: str) -> list[str] | None:
     """A repaired argv for a failed command, or None if we have no known fix. The binary is
     matched on its basename so a wrapper path still routes to its rule."""
