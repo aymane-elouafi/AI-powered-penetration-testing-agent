@@ -162,6 +162,17 @@ class Planner:
         users = self.store.found_usernames(self.run_id)
         if users:
             lines.append("USERNAMES HARVESTED: " + ", ".join(users[:20]))
+        hyps = self.store.hypotheses(self.run_id)
+        if hyps:
+            lines.append("EXPLOIT HYPOTHESES (and how they went):")
+            for hyp in hyps[:10]:
+                fail = f" — {hyp['last_failure']}" if hyp.get("last_failure") else ""
+                lines.append(f"  [{hyp['status']}] {hyp['ref']} (score {hyp['score']}, {hyp['attempts']} tried){fail}"[:160])
+        notes = [f for f in state["findings"] if f["kind"] == "research-note"]
+        if notes:
+            lines.append("RESEARCH NOTES (from the web):")
+            for f in notes[:3]:
+                lines.append(f"  {f['title']}: " + " ".join((f['detail'] or '').split())[:200])
         digests = self.store.recent_digests(self.run_id, 3)
         if digests:
             lines.append("RECENT TOOL OUTPUT (digest):")
@@ -825,17 +836,21 @@ class Planner:
         done = sorted(self._proposed)[-40:]
         sys = (
             "You are an expert penetration tester on an AUTHORIZED lab engagement, working "
-            "toward a shell. Think like a human: chain what you already know into the next "
-            "concrete action. Reuse any credentials or usernames found across every service. "
-            "Read exposed files, follow interesting web paths, enumerate a promising service "
-            "deeper, or run an exploit when a service looks vulnerable.\n"
-            "Choose the SINGLE most useful next action, from the tool list OR a run_command "
-            "with one allowed binary (use run_command for anything the typed tools don't "
-            "cover — e.g. curl a path, smbclient a share, show a mount). "
-            "No pipes, redirects or shell operators; put only in-scope IPs in it. "
-            "Do NOT repeat anything under ALREADY DONE. Do not invent tools or targets.\n"
-            "Reply with JSON only: {\"tool\":name,\"args\":{...},\"rationale\":\"one sentence\"} "
-            "or {\"stop\":true} when there is genuinely nothing useful left to try."
+            "toward a shell. The deterministic steps are done; now REASON over everything "
+            "known and decide the next move a human would make. Ask yourself, in order:\n"
+            "  1. Does anything here contradict something else, or look wrong? (a version that "
+            "doesn't match, an exploit that 'failed' for a fixable reason like the wrong "
+            "payload, a service mislabelled.)\n"
+            "  2. What has NOT been tested that the evidence suggests? (a harvested username "
+            "reused on another service, a discovered path not fetched, a found credential not "
+            "tried elsewhere, a research note not acted on.)\n"
+            "  3. Given that, the SINGLE most useful next action.\n"
+            "Pick from the tool list OR a run_command with one allowed binary (for anything the "
+            "typed tools don't cover — curl a path, smbclient a share, show a mount). "
+            "No pipes, redirects or shell operators; only in-scope IPs. Do NOT repeat anything "
+            "under ALREADY DONE. Do not invent tools or targets.\n"
+            "Reply with JSON only: {\"tool\":name,\"args\":{...},\"rationale\":\"one sentence "
+            "naming what you noticed\"} or {\"stop\":true} when nothing useful is left."
         )
         user = (
             f"{self._memory_brief(state)}\n\n"
