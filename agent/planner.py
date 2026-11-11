@@ -567,6 +567,28 @@ class Planner:
         except Exception:
             return ""
 
+    def _research_note(self, host: dict, svc: dict) -> None:
+        """When the agent has NO runnable module for a service that evidence says is vulnerable
+        (e.g. mod_ssl 2.8.4, exploited by an Exploit-DB C script Metasploit doesn't carry),
+        search the web for how to exploit it and keep the notes as a finding + lead for the
+        operator. Bounded, enabled-gated, and a no-op when research is off/unreachable."""
+        comps = self._svc_components(svc)
+        if not comps:
+            return
+        key, ver = comps[0]
+        if self._seen(f"research:{key}:{ver}") or not self._research_ok():
+            return
+        if not any(f["port"] == svc["port"] for f in self.store.facts(self.run_id, "vuln_hint")):
+            return   # only research services evidence already flags as vulnerable
+        self.on_event("thought", {"msg": f"No local exploit module for {key} {ver} — searching the web…"})
+        notes = self._exploit_notes(svc.get("product", ""), ver)
+        if notes:
+            hid, sid = self.store.resolve_context(self.run_id, host["ip"], svc["port"])
+            self.store.add_finding(self.run_id, hid, sid, "research-note",
+                                   f"Web research: exploiting {key} {ver}".strip(),
+                                   notes[:1500], "info", "unconfirmed")
+            self.on_event("thought", {"msg": f"Research note stored for {key} {ver} (see findings)."})
+
     # ---- exploit reasoning: search -> read module info -> fit to version -> try, with a ladder ----
 
     _EXPLOIT_BUDGET = 4   # distinct exploit attempts per service before moving on
@@ -656,7 +678,8 @@ class Planner:
                                     f"Search Metasploit for exploits matching {key} on {host['ip']}:{svc['port']}.")
             cands = self._candidate_modules(svc, state)
         if not cands:
-            return None   # searched, nothing to try
+            self._research_note(host, svc)   # no local module — look it up online (the mod_ssl road)
+            return None
 
         # 2. READ MODULE INFO — judge version fit for DISCOVERED modules (curated needs none).
         info_facts = {}
