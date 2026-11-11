@@ -67,6 +67,17 @@ def test_discovered_web_path_gets_fetched(tmp_path):
     assert all(a["phase"] == "follow-up" for a in gets)
 
 
+def test_same_banner_web_ports_scanned_once(tmp_path):
+    # fix 10c: Apache on 80 and 443 (same banner) must not both run nikto + nuclei.
+    store, run_id, hid, p = _planner(tmp_path)
+    store.upsert_service(hid, 80, "tcp", "http", "Apache httpd", "1.3.20")
+    store.upsert_service(hid, 443, "tcp", "https", "Apache httpd", "1.3.20")
+    acts = _drain(p)
+    store.close()
+    assert sum(a["tool"] == "nikto" for a in acts) == 1, [a["tool"] for a in acts]
+    assert sum(a["tool"] == "nuclei_scan" for a in acts) == 1
+
+
 def test_discovered_share_gets_listed(tmp_path):
     store, run_id, hid, p = _planner(tmp_path)
     sid = store.upsert_service(hid, 139, "tcp", "netbios-ssn", "Samba smbd", "2.2.1a")

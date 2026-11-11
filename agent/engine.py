@@ -210,6 +210,10 @@ class Engine:
                 _hid, sid = self.store.resolve_context(planner.run_id, action["args"].get("target", ""), fact["port"])
                 if sid:
                     self.store.refine_service(sid, fact["key"], fact["value"])
+            # Any user name found by ANY tool (SMB, NFS, a web page) goes into the username
+            # pool, so credential testing reuses it — not just the ones the SMB parser added.
+            if fact["kind"] == "user":
+                self.store.add_username(planner.run_id, fact["value"], fact.get("detail", "") or "evidence")
         if facts:
             self.on_event("facts", {"step": step, "new": len(new_facts),
                                     "items": [f"{f['kind']}:{f['key']}={f['value']}" for f in new_facts[:8]]})

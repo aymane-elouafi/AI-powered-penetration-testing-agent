@@ -283,7 +283,15 @@ class Planner:
                 if share.upper() in ("IPC$", "PRINT$", "ADMIN$") or self._seen_peek(f"smbls:{share}"):
                     continue
                 items.append((_P_FOLLOWUP, lambda h=host, sh=share: self._mk_smb_ls(h, sh)))
+        elif fam in ("nfs", "rpc") and not self._seen_peek(f"nfs:{host['ip']}"):
+            # rpcbind/NFS: list the exported shares (showmount) — never run otherwise.
+            items.append((_P_FOLLOWUP, lambda h=host: self._mk_nfs(h)))
         return items
+
+    def _mk_nfs(self, host: dict) -> dict | None:
+        if self._seen(f"nfs:{host['ip']}"):
+            return None
+        return self._mk("nfs_exports", {"target": host["ip"]}, f"List NFS exports on {host['ip']}.")
 
     def _mk_http_get(self, host: dict, svc: dict, path: str, tls: bool) -> dict | None:
         if self._seen(f"get:{svc['port']}:{path}"):
@@ -335,11 +343,17 @@ class Planner:
 
     def _next_enum(self, host: dict, svc: dict) -> dict | None:
         """The next not-yet-run enumeration tool for a service (rule-based + KB-learned)."""
+        banner = f"{svc.get('product', '')} {svc.get('version', '')}".strip()
         for tool_name, extra, kid in self._enum_steps(svc):
             if tool_name not in TOOLS:   # SAFETY: ignore any suggested tool we don't own
                 continue
             sig = f"enum:{svc['id']}:{tool_name}"
             if self._seen(sig):          # marks it seen so we don't loop
+                continue
+            # Skip the slow web scanners on a second port that serves the SAME banner
+            # (Apache on 80 and 443): nikto/nuclei would just repeat ~3 minutes of work.
+            if tool_name in ("nikto", "nuclei_scan") and banner \
+                    and self._seen(f"heavyweb:{tool_name}:{banner}"):
                 continue
             args = self._enum_args(tool_name, host["ip"], svc, extra)
             if args is None:             # can't fill a required param -> skip (already marked)
