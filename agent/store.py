@@ -306,10 +306,8 @@ class Store:
         if row:
             self.record_outcome(row["id"], worked)
         else:
-            kid = self.add_knowledge(svc, version, json.dumps([payload, tidx]), module, [],
-                                     status="verified" if worked else "unverified")
-            if not worked:
-                self.record_outcome(kid, False)   # count the failure toward demotion
+            kid = self.add_knowledge(svc, version, json.dumps([payload, tidx]), module, [])
+            self.record_outcome(kid, worked)   # bump used/worked so recall can see it
 
     def recalled_exploit(self, key, version) -> dict | None:
         """The best remembered working exploit for this component+version, or None."""
