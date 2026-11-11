@@ -106,22 +106,3 @@ def repair(argv: list[str], output: str) -> list[str] | None:
             if fixed and fixed != argv:
                 return fixed
     return None
-
-
-# Short per-tool usage cards, handed to the LLM when it must repair a command we have no
-# deterministic rule for (kept tiny — a weak model drowns in long help text).
-USAGE = {
-    "nmap": "nmap -Pn -sV --script <scripts> -p <port> -oX - <ip>",
-    "smbclient": "smbclient -N -L //<ip>/  | smbclient -N //<ip>/<share> -c 'ls'  "
-                 "(add --option='client min protocol=NT1' for old servers)",
-    "curl": "curl -s -k -i -m 15 <url>  (add --tls-max 1.0 --ciphers DEFAULT@SECLEVEL=0 for legacy TLS)",
-    "enum4linux-ng": "enum4linux-ng -A <ip>",
-    "showmount": "showmount -e <ip>",
-    "dig": "dig axfr <zone> @<ip>",
-    "nikto": "nikto -host <url> -nointeractive -maxtime 120s",
-    "ffuf": "ffuf -w <wordlist> -u <url>/FUZZ -mc 200,301,302,401,403",
-}
-
-
-def usage_card(binary: str) -> str:
-    return USAGE.get(binary.rsplit("/", 1)[-1], "")

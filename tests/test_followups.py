@@ -131,7 +131,6 @@ def test_phase_labels():
     assert playbooks.phase_of("smb_enum") == "enumerate"
     assert playbooks.phase_of("msf_exploit") == "exploit"
     assert playbooks.phase_of("http_get") == "follow-up"
-    assert playbooks.phase_rank("nmap_scan") < playbooks.phase_rank("msf_exploit")
 
 
 if __name__ == "__main__":

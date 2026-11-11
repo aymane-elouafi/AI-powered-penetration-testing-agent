@@ -13,7 +13,7 @@ import ipaddress
 import json
 import re
 
-from . import advisor, creds, evidence, hypotheses, playbooks, services
+from . import creds, evidence, hypotheses, playbooks, services
 from .exploits import match_exploit
 from .sandbox import ALLOWED_BINARIES, SandboxError, validate_argv
 from .scope import ScopeError, extract_ips
@@ -113,8 +113,6 @@ class Planner:
         self._kb_cache: dict[int, list] = {}   # service_id -> [(tool, knowledge_id), ...]
         self._research_cls = _UNSET            # cached result of the lazy Research import
         self._exploit_decided: set[int] = set()   # service_ids the LLM/rules already chose for
-        self._assessed_at = -1                 # #major findings at last LLM assessment
-        self._assess_count = 0                 # bounded number of LLM assessments
         self._proposed: set[str] = set()       # canonical sigs of actions already proposed (global dedup)
         self._cred_state: dict[int, tuple] = {}   # service_id -> (spray rounds, cred/user count then)
 
@@ -172,32 +170,6 @@ class Planner:
                 for ln in (d["digest"] or "").splitlines()[:8]:
                     lines.append(f"    {ln}"[:160])
         return "\n".join(lines)
-
-    def _assess_once(self, state: dict) -> None:
-        """LLM review of the FULL picture — the single best next move to get a shell, using
-        any creds/usernames found. Re-runs as major evidence accumulates (bounded). Visible
-        as a 🧠 thought; skipped when the LLM is off."""
-        if self.llm is None or self._assess_count >= 3:
-            return
-        if not any(h["services"] for h in state["hosts"]):
-            return
-        major = sum(1 for f in state["findings"] if f["severity"] in ("critical", "high"))
-        if major <= self._assessed_at:            # nothing materially new since last review
-            return
-        self._assessed_at = major
-        self._assess_count += 1
-        self.on_event("thought", {"msg": "Reviewing everything known so far…"})
-        try:
-            txt = self.llm.chat(
-                [{"role": "system", "content": "You are an expert penetration tester. Given the full "
-                  "picture, state in ONE short sentence the single best next move to get a shell — "
-                  "reuse any credentials or usernames found. Be specific and concrete."},
-                 {"role": "user", "content": self._memory_brief(state) + "\n\nBest next move?"}],
-                max_tokens=600, timeout=90, purpose="assess")
-        except Exception:
-            return
-        if txt:
-            self.on_event("thought", {"msg": "Plan: " + " ".join(txt.split())[:300]})
 
     # ---- attack-tree frontier: scored candidate actions for one service ----
 
@@ -432,10 +404,6 @@ class Planner:
                 return self._mk("nmap_scan", {"target": ip, "assume_up": ip in explicit},
                                 f"Scan {ip} for open ports and versions.")
 
-        # Once services are known, let the LLM weigh in on where to attack first (visible
-        # reasoning; the frontier below still enforces prerequisites and scope).
-        self._assess_once(state)
-
         # 2-3. ATTACK-TREE FRONTIER. Instead of a fixed checklist, score every available
         #      action by how promising it is (a likely shell >> more enumeration) and pursue
         #      the best path first. A service with an exploit outranks deep-enumerating a
@@ -458,18 +426,21 @@ class Planner:
             return action
 
         # Frontier exhausted -> hand the wheel to the LLM pentester brain: reason over the
-        # FULL picture and chase the next lead (read a file, follow a path, reuse a cred, go
-        # for an exploit). Scope-locked + globally deduped; bounded so it can't loop. A bad or
-        # duplicate reply is RETRIED once rather than ending the run (a weak model often needs
-        # a second try), then we fall back to finishing enumeration.
+        # FULL picture and chase the next lead. Scope-locked + globally deduped + bounded. On a
+        # duplicate we retry ONCE, but only after telling the model what it repeated — a second
+        # identical prompt just burns ~2800 tokens for the same rejected answer (run 25 did
+        # exactly that twice).
+        reason = ""
         for _ in range(2):
-            action = self._llm_next_move(state)
+            action = self._llm_next_move(state, reason)
             if action is None:
                 break
             canon = self._canon(action)
             if canon not in self._proposed:
                 self._proposed.add(canon)
                 return action
+            reason = (f"You already proposed {action['tool']} {action.get('args')}. "
+                      f"That is done — pick a DIFFERENT next action.")
 
         self._mark_enumerated(state)
         return None
@@ -800,7 +771,7 @@ class Planner:
             fields["status"] = status
         self.store.update_hypothesis(hyp["id"], **fields)
 
-    def _llm_next_move(self, state) -> dict | None:
+    def _llm_next_move(self, state, reason: str = "") -> dict | None:
         """The pentester brain. Once the mechanical frontier is exhausted, the LLM looks at
         EVERYTHING known — services, findings, creds, usernames, what's already been done —
         and decides the single next move a human pentester would make: chase a lead, read an
@@ -831,6 +802,7 @@ class Planner:
             f"TOOLS:\n{catalogue_text(self.scope)}\n\n"
             f"run_command allowed binaries: {', '.join(sorted(ALLOWED_BINARIES))}\n\n"
             f"ALREADY DONE (do not repeat):\n" + ("\n".join(f"  {d}" for d in done) or "  (nothing)") +
+            (f"\n\nNOTE: {reason}" if reason else "") +
             "\n\nWhat is the single best next action? JSON only."
         )
         self.on_event("thought", {"msg": "Thinking about the next move like a pentester…"})

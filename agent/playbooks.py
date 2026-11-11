@@ -10,7 +10,6 @@ earlier phases go first. It's data, not a new engine.
 from __future__ import annotations
 
 PHASES = ["identify", "enumerate", "map-vulns", "exploit", "post", "follow-up"]
-_ORDER = {p: i for i, p in enumerate(PHASES)}
 
 # Which phase a tool's action represents.
 _TOOL_PHASE = {
@@ -27,7 +26,3 @@ _TOOL_PHASE = {
 
 def phase_of(tool: str) -> str:
     return _TOOL_PHASE.get(tool, "enumerate")
-
-
-def phase_rank(tool: str) -> int:
-    return _ORDER.get(phase_of(tool), len(PHASES))
