@@ -1,13 +1,17 @@
 # Fix plan after runs 22–26 (audit of commits bf07f6c..7e658a0)
 
-## STATUS (2026-11-11)
-Stage 1 done and committed (cd64f7d..75cb633), 83/83 tests pass:
-fix 0 (engine replay test), 1 (retry ladder), 2 (observe/failure handling), 3 (msf-run
-timeout), 4 (nuclei diagnostics), 5 (creds after enum), 6 (Exploit-DB per component),
-7 (failed step detection + LLM repair), 8 (trim LLM + delete dead code), 9 (stop button),
-10 (findings feed later steps). Kali image rebuilt.
-NEXT GATE (plan's "Done means" 2): a live Kioptrix run from the UI, one approval, confirmed
-shell. Stage 2 (11–13) starts after that, per this plan.
+## STATUS (2026-11-11) — ALL FIXES DONE
+Stage 1 (0–10) and Stage 2 (11–13) implemented and committed (cd64f7d..553a35c), 84/84 tests.
+LIVE SHELL ACHIEVED: run 27 on Kioptrix L1 got uid=0(root) autonomously (trans2open +
+linux/x86/shell_bind_tcp, one operator approval). Stop-after-shell bug found and fixed (17ca25f).
+Stage 2: 12 (learn across runs — remember_exploit/recalled_exploit), 11 (research the vulnerable
+services with no module — the mod_ssl road — stored as findings/leads), 13 (reasoning step:
+hypotheses+failures+research notes in the brief, three-question prompt; trigger kept at
+queue-empty, not after every failure — latency vs the weak local model, revisit with openrouter).
+Known limits still open: the agent reports but cannot RUN non-Metasploit exploits (Exploit-DB
+C/py scripts); post-exploit loot thin; "prove every entry" is a separate mode, not built.
+NEXT: re-run live (Kioptrix stops-after-root cleanly now) + a second box (Metasploitable) to
+confirm it generalises, then review with mythos.
 
 
 Scope: authorized lab targets only. Scope lock and operator approval for the exploit tier stay
