@@ -294,6 +294,38 @@ class Store:
         v = (version or "").lower()
         return [r for r in rows if not r["version_pat"] or r["version_pat"] in v]
 
+    def remember_exploit(self, key, version, module, payload, tidx, worked: bool) -> None:
+        """Cross-run learning: record that <module>/<payload> worked (or failed) against this
+        component+version, so next time the same fingerprint is met the winner is tried first
+        and known failures last. Stored in the shared knowledge table (technique holds the
+        payload/target)."""
+        svc = f"exploit:{(key or '').lower()}"
+        row = self.db.execute(
+            "SELECT id FROM knowledge WHERE service=? AND version_pat=? AND suggested_tool=?",
+            (svc, (version or "").lower(), module)).fetchone()
+        if row:
+            self.record_outcome(row["id"], worked)
+        else:
+            kid = self.add_knowledge(svc, version, json.dumps([payload, tidx]), module, [],
+                                     status="verified" if worked else "unverified")
+            if not worked:
+                self.record_outcome(kid, False)   # count the failure toward demotion
+
+    def recalled_exploit(self, key, version) -> dict | None:
+        """The best remembered working exploit for this component+version, or None."""
+        svc = f"exploit:{(key or '').lower()}"
+        v = (version or "").lower()
+        for r in self.db.execute(
+                "SELECT * FROM knowledge WHERE service=? AND status!='demoted' "
+                "ORDER BY worked DESC, used DESC", (svc,)):
+            if r["worked"] > 0 and (not r["version_pat"] or r["version_pat"] in v):
+                try:
+                    payload, tidx = json.loads(r["technique"])
+                except (json.JSONDecodeError, TypeError, ValueError):
+                    payload, tidx = "", 0
+                return {"module": r["suggested_tool"], "payload": payload, "tidx": tidx}
+        return None
+
     def add_knowledge(self, service, version_pat, technique, suggested_tool, sources, status="unverified") -> int:
         now = time.time()
         cur = self.db.execute(

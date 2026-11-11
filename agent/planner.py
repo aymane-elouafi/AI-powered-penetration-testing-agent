@@ -673,6 +673,10 @@ class Planner:
                             f"Read module details to see which exploit fits {svc['name']} on {host['ip']}:{svc['port']}.")
 
         # 3. SCORE every candidate against the real version, and store the ranked hypotheses.
+        # A module+payload that worked on this exact fingerprint before (across runs) is tried
+        # first with its remembered payload — the agent gets faster and more reliable each run.
+        fp_key, fp_ver = components[0] if components else ("", "")
+        recalled = self.store.recalled_exploit(fp_key, fp_ver)
         scored = []
         for mod, meta in cands.items():
             if not hypotheses.platform_ok(mod, os_name):
@@ -686,6 +690,9 @@ class Planner:
                     best = s
             if meta["source"] == "curated":
                 best = (max(best[0], 0.98), best[1] if best[1] is not None else 1.0, "curated exact-version match")
+            if recalled and mod == recalled["module"]:
+                best = (max(best[0], 0.99), best[1] or 1.0, "worked on this fingerprint in a previous run")
+                meta = {**meta, "payload": recalled["payload"] or meta.get("payload", "")}
             scored.append((best[0], best[1], mod, best[2], meta))
         scored.sort(key=lambda x: -x[0])
         if not scored:
@@ -695,7 +702,8 @@ class Planner:
                 self.run_id, host_id, sid, "curated" if meta["source"] == "curated" else "msf",
                 mod, f"{mod} vs {svc['name']} {svc.get('version', '')}".strip(), why, round(score, 3),
                 meta={"rank": meta["rank"], "fit": fit, "lport": meta.get("lport", 4444),
-                      "payload_hint": meta.get("payload", ""), "info": info_facts.get(mod, {})})
+                      "payload_hint": meta.get("payload", ""), "info": info_facts.get(mod, {}),
+                      "fp": [fp_key, fp_ver]})
             scored[scored.index((score, fit, mod, why, meta))] = (score, fit, mod, why, {**meta, "hid": hid})
 
         # 4. PICK the best hypothesis that still has ladder left, and propose its next attempt.
@@ -772,6 +780,13 @@ class Planner:
         if status:
             fields["status"] = status
         self.store.update_hypothesis(hyp["id"], **fields)
+        # Learn across runs: remember this module+payload as a winner (confirmed) or a dead end
+        # (module proven wrong) for this fingerprint, so the next run tries winners first.
+        fp = hyp["meta"].get("fp") or ["", ""]
+        if cls == "ok":
+            self.store.remember_exploit(fp[0], fp[1], hyp["ref"], payload, tidx, worked=True)
+        elif status == "failed":
+            self.store.remember_exploit(fp[0], fp[1], hyp["ref"], payload, tidx, worked=False)
 
     def _llm_next_move(self, state, reason: str = "") -> dict | None:
         """The pentester brain. Once the mechanical frontier is exhausted, the LLM looks at
