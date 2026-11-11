@@ -1,5 +1,15 @@
 # Fix plan after runs 22–26 (audit of commits bf07f6c..7e658a0)
 
+## STATUS (2026-11-11)
+Stage 1 done and committed (cd64f7d..75cb633), 83/83 tests pass:
+fix 0 (engine replay test), 1 (retry ladder), 2 (observe/failure handling), 3 (msf-run
+timeout), 4 (nuclei diagnostics), 5 (creds after enum), 6 (Exploit-DB per component),
+7 (failed step detection + LLM repair), 8 (trim LLM + delete dead code), 9 (stop button),
+10 (findings feed later steps). Kali image rebuilt.
+NEXT GATE (plan's "Done means" 2): a live Kioptrix run from the UI, one approval, confirmed
+shell. Stage 2 (11–13) starts after that, per this plan.
+
+
 Scope: authorized lab targets only. Scope lock and operator approval for the exploit tier stay
 exactly as they are; nothing below loosens them.
 
