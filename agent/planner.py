@@ -235,10 +235,15 @@ class Planner:
             if rounds == 0 or (now_n > last_n and rounds < 2):
                 items.append((_P_CREDS, lambda h=host, s=svc, pr=proto: self._mk_cred_spray(h, s, pr)))
 
-        # Public-exploit lookup for a clean product/version.
-        q = sploit_query(svc)
-        if q and not self._seen_peek(f"sploit:{q.lower()}"):
-            items.append((_P_SPLOIT, lambda qq=q: self._mk_sploit(qq)))
+        # Public-exploit lookup — one search per component, version-specific ("apache 1.3.20",
+        # not nmap's "Apache httpd 1.3.20" which matched nothing). Needs the service enumerated
+        # so the component versions are known.
+        if self._is_enumerated(svc):
+            for key, ver in self._svc_components(svc):
+                if not ver and key in hypotheses.BROAD:
+                    continue   # a bare 'apache' with no version floods; skip until versioned
+                if not self._seen_peek(f"sploit:{key} {ver}".strip()):
+                    items.append((_P_SPLOIT, lambda h=host, s=svc, k=key, v=ver: self._mk_edb_search(h, s, k, v)))
 
         # Follow-ups — chase the leads the evidence turned up (look at a discovered page, list
         # a share). This is the deterministic half of "work like a pentester": act on what you
@@ -349,10 +354,39 @@ class Planner:
             return action
         return None
 
-    def _mk_sploit(self, q: str) -> dict | None:
-        if self._seen(f"sploit:{q.lower()}"):
+    def _mk_edb_search(self, host: dict, svc: dict, key: str, ver: str) -> dict | None:
+        tag = f"{key} {ver}".strip()
+        if self._seen(f"sploit:{tag}"):
             return None
-        return self._mk("searchsploit", {"query": q}, f"Check Exploit-DB for {q}.")
+        query = hypotheses.search_queries(key, ver)[0]   # most specific form first
+        # target/port carry the service context so observe() can tie a found exploit to it
+        # (searchsploit is offline — no IP reaches the argv).
+        return self._mk("searchsploit",
+                        {"query": query, "key": key, "version": ver,
+                         "target": host["ip"], "port": svc["port"]},
+                        f"Check Exploit-DB for {tag}.")
+
+    def _store_edb(self, action: dict, output: str) -> None:
+        """Turn a searchsploit result into named leads: each row that fits the target version
+        (hypotheses.score_edb) becomes a 'manual' hypothesis shown in the Exploits board and
+        the report. These are operator leads, not auto-run."""
+        try:
+            rows = json.loads(output).get("RESULTS_EXPLOIT", [])
+        except (json.JSONDecodeError, TypeError, AttributeError):
+            return
+        key, ver = action["args"].get("key", ""), action["args"].get("version", "")
+        hid, sid = self.store.resolve_context(self.run_id, action["args"].get("target", ""),
+                                              action["args"].get("port"))
+        for r in rows:
+            scored = hypotheses.score_edb(r, key, ver)
+            if not scored:
+                continue
+            score, why = scored
+            self.store.upsert_hypothesis(
+                self.run_id, hid, sid, "edb", f"EDB-{r.get('EDB-ID', '')}",
+                r.get("Title", "")[:120], why, score, status="manual",
+                meta={"url": r.get("URL", ""), "type": r.get("Type", ""),
+                      "platform": r.get("Platform", "")})
 
     def next_action(self) -> dict | None:
         """Return the next action dict, or None when there is nothing left to do."""
@@ -732,6 +766,9 @@ class Planner:
         """Called by the engine after a step runs — the feedback loop. For an exploit, record
         which payload/target was tried and classify the outcome (confirmed / failed / keep
         climbing) so the next pass advances the ladder instead of repeating or giving up."""
+        if action.get("tool") == "searchsploit":
+            self._store_edb(action, result.get("output", ""))
+            return
         if action.get("tool") != "msf_exploit" or action.get("hyp_id") is None:
             return
         hyp = next((h for h in self.store.hypotheses(self.run_id) if h["id"] == action["hyp_id"]), None)

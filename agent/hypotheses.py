@@ -246,9 +246,16 @@ def score_edb(row: dict, key: str, version: str) -> tuple[float, str] | None:
     if typ not in ("remote", "webapps") or _LOW_VALUE.search(title):
         return None
     fit = version_fit(title, key, version)
-    if not fit:
-        return None
-    return round(0.55 + 0.2 * fit, 3), f"{key} {version} is inside the versions named in the exploit title"
+    if fit:
+        return round(0.55 + 0.2 * fit, 3), f"{key} {version} is inside the versions named in the exploit title"
+    # These are MANUAL leads an operator reviews, so missing one costs more than an extra.
+    # An exploit title naming the component and the target's major.minor (e.g. "mod_ssl 2.8.7"
+    # for a 2.8.4 target — "and below" is implied but not written) is worth surfacing low.
+    if version and _mentions(key, title):
+        mm = ".".join(re.findall(r"\d+", version)[:2])
+        if mm and re.search(rf"{re.escape(key)}[^\d]*{re.escape(mm)}\.", title, re.I):
+            return 0.45, f"exploit names {key} {mm}.x; target is {version} (verify the exact range)"
+    return None
 
 
 def search_queries(key: str, version: str) -> list[str]:
