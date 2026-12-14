@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from agent import config  # noqa: E402
 from agent.engine import Engine  # noqa: E402
-from agent.llm import LLM, build_llm  # noqa: E402
+from agent.llm import LLM, build_brains  # noqa: E402
 from agent.report import write_report, build_html, runs_index, build_graph  # noqa: E402
 from agent.scope import Scope  # noqa: E402
 from agent.store import Store  # noqa: E402
@@ -149,7 +149,7 @@ def _run_engine(token: str, req: "StartReq") -> None:
         return p.approved
 
     # Tag each action with its step so approvals can be matched in the UI.
-    engine = Engine(scope, store, llm=llm, on_event=sess.emit)
+    engine = Engine(scope, store, llm=worker, strong=strong, on_event=sess.emit)
     _orig = engine._execute
 
     def _execute(step, action, *a, **kw):
