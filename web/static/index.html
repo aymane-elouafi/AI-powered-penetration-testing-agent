@@ -4,57 +4,73 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>recon-agent</title>
-<link rel="stylesheet" href="/static/app.css?v=7">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/app.css?v=8">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.30.2/cytoscape.min.js"></script>
 </head>
 <body>
 <header>
   <div class="brand">
-    <span class="logo">◉</span>
+    <span class="logo" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="3"></circle><circle cx="12" cy="12" r="8"></circle>
+        <path d="M12 2v2M12 20v2M2 12h2M20 12h2"></path>
+      </svg>
+    </span>
     <div>
-      <h1>recon&#8209;agent</h1>
-      <span class="sub">autonomous recon &amp; exploitation · authorized labs</span>
+      <h1>recon<span class="dim">agent</span></h1>
+      <span class="sub">autonomous penetration testing · authorized labs only</span>
     </div>
   </div>
 
   <form id="runform" class="controls" onsubmit="return false">
-    <input id="target" placeholder="Target — e.g. 172.16.148.152" spellcheck="false" aria-label="target">
+    <input id="target" placeholder="Target IP — e.g. 172.16.148.152" spellcheck="false" autocomplete="off" aria-label="target">
     <label class="sel"><span>type</span>
       <select id="mode" title="engagement type">
-        <option value="infra">infra</option>
-        <option value="web">web</option>
-        <option value="api">api</option>
+        <option value="infra">infra</option><option value="web">web</option><option value="api">api</option>
       </select>
     </label>
     <label class="sel"><span>autonomy</span>
       <select id="autonomy" title="how much runs without asking">
-        <option value="medium" selected>medium</option>
-        <option value="high">high</option>
-        <option value="low">low</option>
+        <option value="medium" selected>medium</option><option value="high">high</option><option value="low">low</option>
       </select>
     </label>
     <label class="sel"><span>brain</span>
       <select id="profile" title="which model drives the agent">
-        <option value="local" selected>local</option>
-        <option value="openrouter">openrouter</option>
-        <option value="omniroute">omniroute</option>
+        <option value="local" selected>local</option><option value="openrouter">openrouter</option><option value="omniroute">omniroute</option>
       </select>
     </label>
-    <button id="start" type="submit">Start run</button>
-    <button id="stop" type="button" class="ghost" hidden>Stop</button>
-    <a id="reports-link" href="/reports" target="_blank" rel="noopener">Reports</a>
+    <button id="start" type="submit"><span class="play">▶</span> Start</button>
+    <button id="stop" type="button" class="ghost danger-ghost" hidden>■ Stop</button>
+    <a id="reports-link" href="/reports" target="_blank" rel="noopener" title="past reports">Reports</a>
     <span id="status" class="status idle">idle</span>
   </form>
 </header>
 
-<!-- Methodology: the phase the agent is working through -->
+<!-- live run summary: fills with target/phase/elapsed/counts once a run starts -->
+<section id="summary" class="summary" hidden>
+  <div class="stat"><span class="lbl">Target</span><span class="val mono" id="s-target">—</span></div>
+  <div class="stat"><span class="lbl">OS</span><span class="val" id="s-os">—</span></div>
+  <div class="stat"><span class="lbl">Services</span><span class="val" id="s-services">0</span></div>
+  <div class="stat"><span class="lbl">Phase</span><span class="val" id="s-phase">—</span></div>
+  <div class="stat"><span class="lbl">Step</span><span class="val" id="s-step">0</span></div>
+  <div class="stat"><span class="lbl">Elapsed</span><span class="val mono" id="s-elapsed">0:00</span></div>
+  <div class="stat sev-crit"><span class="lbl">Findings</span><span class="val" id="s-findings">0</span></div>
+  <div class="stat sev-good"><span class="lbl">Shell</span><span class="val" id="s-shell">no</span></div>
+  <div class="stat grow"></div>
+  <span id="llmbadge" class="llmbadge" hidden></span>
+</section>
+
+<!-- methodology: the phase the agent is working through -->
 <nav id="timeline" class="timeline" aria-label="methodology phase">
-  <div class="ph" data-phase="identify"><span class="k">1</span>identify</div>
-  <div class="ph" data-phase="enumerate"><span class="k">2</span>enumerate</div>
-  <div class="ph" data-phase="map-vulns"><span class="k">3</span>map vulns</div>
-  <div class="ph" data-phase="exploit"><span class="k">4</span>exploit</div>
-  <div class="ph" data-phase="post"><span class="k">5</span>post</div>
-  <div class="ph" data-phase="follow-up"><span class="k">+</span>follow&#8209;up</div>
+  <div class="ph" data-phase="identify"><span class="k">1</span><span class="nm">Identify</span></div>
+  <div class="ph" data-phase="enumerate"><span class="k">2</span><span class="nm">Enumerate</span></div>
+  <div class="ph" data-phase="map-vulns"><span class="k">3</span><span class="nm">Map vulns</span></div>
+  <div class="ph" data-phase="exploit"><span class="k">4</span><span class="nm">Exploit</span></div>
+  <div class="ph" data-phase="post"><span class="k">5</span><span class="nm">Post</span></div>
+  <div class="ph" data-phase="follow-up"><span class="k">+</span><span class="nm">Follow-up</span></div>
 </nav>
 
 <main>
@@ -65,10 +81,24 @@
         <button id="tab-live" class="tab active">Live activity</button>
         <button id="tab-graph" class="tab">Attack graph</button>
       </span>
-      <span id="llmbadge" class="llmbadge" hidden></span>
     </div>
     <div id="log" class="log" aria-live="polite">
-      <p class="empty hint">Enter a target and press <b>Start run</b> to watch the agent work.</p>
+      <div class="hero">
+        <div class="hero-ring">
+          <svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle><circle cx="12" cy="12" r="8"></circle>
+            <path d="M12 2v2M12 20v2M2 12h2M20 12h2"></path>
+          </svg>
+        </div>
+        <h2>Point it at a box. Watch it work.</h2>
+        <p>It scans, reasons about what it finds, and drives to a shell — pausing only for your approval before it exploits.</p>
+        <ol class="hero-steps">
+          <li><b>1</b> Enumerate &amp; identify every service</li>
+          <li><b>2</b> Reason over the evidence &amp; pick the exploit that fits</li>
+          <li><b>3</b> Land a shell (your approval) &amp; loot</li>
+        </ol>
+        <p class="hero-cta">Enter a target above and press <b>Start</b>.</p>
+      </div>
     </div>
     <div id="graph" class="graphpane" hidden></div>
   </section>
@@ -76,10 +106,11 @@
   <!-- RIGHT: approvals + what the agent knows -->
   <section class="col side">
     <div id="approvals-wrap" hidden>
-      <h2>Approvals <span class="hpill warnpill" id="appr-count">0</span></h2>
+      <h2 class="sidehead">Approvals <span class="hpill warnpill" id="appr-count">0</span></h2>
       <div id="approvals" class="panel"></div>
     </div>
 
+    <h2 class="sidehead">Knowledge</h2>
     <div class="knowtabs">
       <button class="ktab active" data-k="findings">Findings <span class="hpill" id="n-findings">0</span></button>
       <button class="ktab" data-k="evidence">Evidence <span class="hpill" id="n-evidence">0</span></button>
@@ -91,12 +122,12 @@
     <div id="k-exploits" class="kpane panel" hidden><p class="empty">No exploit hypotheses yet.</p></div>
     <div id="k-creds" class="kpane panel" hidden><p class="empty">No credentials found yet.</p></div>
 
-    <div style="text-align:right;margin-top:10px">
-      <button id="report" class="ghost" disabled>Open report</button>
+    <div class="report-row">
+      <button id="report" class="ghost" disabled>Open full report ↗</button>
     </div>
   </section>
 </main>
 
-<script src="/static/app.js?v=7"></script>
+<script src="/static/app.js?v=8"></script>
 </body>
 </html>

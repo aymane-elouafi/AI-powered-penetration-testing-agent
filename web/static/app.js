@@ -10,6 +10,24 @@ const esc = (s) => String(s ?? "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<"
 
 const steps = {};  // step number -> { block, head, output }
 const PHASES = ["identify", "enumerate", "map-vulns", "exploit", "post", "follow-up"];
+const PHASE_LABEL = { identify: "Identify", enumerate: "Enumerate", "map-vulns": "Map vulns",
+  exploit: "Exploit", post: "Post", "follow-up": "Follow-up" };
+
+/* ---------------- live run summary bar ---------------- */
+const setText = (id, v) => { const e = $("#" + id); if (e) e.textContent = v; };
+let runStartMs = 0, elapsedTimer = null;
+function fmtDur(ms) { const s = Math.floor(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; }
+function summaryStart(target) {
+  $("#summary").hidden = false;
+  setText("s-target", target || "scanning…"); setText("s-os", "—"); setText("s-services", "0");
+  setText("s-phase", "—"); setText("s-step", "0"); setText("s-findings", "0");
+  setText("s-shell", "no"); $$("#summary .sev-good").forEach((e) => e.classList.remove("on"));
+  runStartMs = Date.now();
+  clearInterval(elapsedTimer);
+  elapsedTimer = setInterval(() => setText("s-elapsed", fmtDur(Date.now() - runStartMs)), 1000);
+  setText("s-elapsed", "0:00");
+}
+function summaryStop() { clearInterval(elapsedTimer); elapsedTimer = null; }
 
 function setStatus(s, text) {
   statusEl.className = "status " + s;
@@ -37,10 +55,11 @@ function markPhase(phase) {
     // everything mechanical before this phase (not follow-up) is considered done
     el.classList.toggle("done", i < idx && el.dataset.phase !== "follow-up" && phase !== "follow-up");
   });
+  setText("s-phase", PHASE_LABEL[phase] || phase);
 }
 
 function logMeta(html) {
-  const hint = logEl.querySelector(".hint"); if (hint) hint.remove();
+  const hint = logEl.querySelector(".hero, .hint"); if (hint) hint.remove();
   const div = document.createElement("div");
   div.className = "meta-line";
   div.innerHTML = html;
@@ -53,7 +72,7 @@ function autoscroll() {
 
 function stepBlock(step) {
   if (steps[step]) return steps[step];
-  const hint = logEl.querySelector(".hint"); if (hint) hint.remove();
+  const hint = logEl.querySelector(".hero, .hint"); if (hint) hint.remove();
   const block = document.createElement("div");
   block.className = "stepblock";
   block.id = `step-${step}`;
@@ -68,6 +87,7 @@ function handle(ev) {
   const d = ev.data || {};
   switch (ev.kind) {
     case "run_start":
+      if ($("#summary").hidden) summaryStart($("#s-target").textContent);
       logMeta(`▸ run #${d.run_id} — <b>${esc(d.engagement)}</b>`); break;
     case "container":
       logMeta(`· ${esc(d.msg)}`); break;
@@ -82,6 +102,7 @@ function handle(ev) {
         + `<span class="arrow">→</span> <span class="tgt">${esc(d.target)}</span>${tech}${ph} `
         + `<span class="src">[${esc(d.source)}]</span>${gate} <span class="state running">running</span>`;
       s.why.textContent = d.rationale || "";
+      setText("s-step", d.step);
       autoscroll(); break;
     }
     case "cmd_start": {
@@ -137,9 +158,9 @@ function handle(ev) {
     case "idle":
       logMeta(`· ${esc(d.msg)}`); break;
     case "error":
-      logMeta(`<span class="bad">error: ${esc(d.msg)}</span>`); setStatus("error"); break;
+      logMeta(`<span class="bad">error: ${esc(d.msg)}</span>`); setStatus("error"); summaryStop(); break;
     case "run_end":
-      setStatus("done");
+      setStatus("done"); summaryStop();
       logMeta(`<span class="ok">▪ run finished</span>`);
       $$("#timeline .ph").forEach((el) => el.classList.remove("active"));
       $("#report").disabled = false;
@@ -149,11 +170,14 @@ function handle(ev) {
 
 /* ---------------- run form ---------------- */
 $("#start").onclick = async () => {
+  const target = $("#target").value.trim();
+  if (!target) { $("#target").focus(); return; }
   logEl.innerHTML = ""; approvalsEl.innerHTML = ""; $("#approvals-wrap").hidden = true;
   for (const k in steps) delete steps[k];
   $$("#timeline .ph").forEach((el) => el.classList.remove("active", "done"));
   $("#report").disabled = true;
   setStatus("running");
+  summaryStart(target);
   const body = {
     scope_path: "config/scope-vm.yaml",
     targets: $("#target").value.trim(),
@@ -232,6 +256,22 @@ async function refreshKnowledge() {
   renderExploits(kn.hypotheses || []);
   renderCreds(kn.creds || [], kn.usernames || []);
   renderLlm(kn.llm || {});
+  updateSummary(st, kn);
+}
+
+function updateSummary(st, kn) {
+  const hosts = st.hosts || [];
+  if (hosts[0] && hosts[0].ip) setText("s-target", hosts[0].ip);
+  const services = hosts.reduce((n, h) => n + (h.services ? h.services.length : 0), 0);
+  setText("s-services", services);
+  const os = (kn.facts || []).find((f) => f.kind === "os");
+  if (os) setText("s-os", os.value);
+  const real = (st.findings || []).filter((f) => f.kind !== "service");
+  setText("s-findings", real.length);
+  const shell = real.some((f) => f.kind === "exploit-confirmed")
+    || (kn.hypotheses || []).some((h) => h.status === "confirmed");
+  setText("s-shell", shell ? "ROOT" : "no");
+  $$("#summary .sev-good").forEach((e) => e.classList.toggle("on", shell));
 }
 
 function renderFindings(findings) {
@@ -340,6 +380,7 @@ function attach(tk, done) {
   token = tk;
   try { sessionStorage.setItem("reconToken", tk); } catch (e) {}
   setStatus(done ? "done" : "running");
+  if ($("#summary").hidden) { summaryStart(""); if (done) summaryStop(); }
   if (done) $("#report").disabled = false;
   listen();            // replays the whole event log, rebuilding the view
   refreshKnowledge();
