@@ -822,6 +822,30 @@ class Planner:
             self.store.remember_exploit(fp[0], fp[1], hyp["ref"], payload, tidx, worked=True)
         elif status == "failed":
             self.store.remember_exploit(fp[0], fp[1], hyp["ref"], payload, tidx, worked=False)
+        # Internet brain: when an exploit isn't landing, go read the web for another way in —
+        # the note lands in the strategist's reasoning brief, so it can change approach.
+        if cls not in ("ok",) and status == "failed":
+            self._research_failure(hyp, cls)
+
+    def _research_failure(self, hyp: dict, cls: str) -> None:
+        """Search the web for how to exploit this service after a module failed, so the
+        strategist has a fresh idea to try next. Once per module; no-op if research is off."""
+        if not self._research_ok() or self._seen(f"researchfail:{hyp['ref']}"):
+            return
+        srow = self.store.db.execute(
+            "SELECT s.product p, s.version v, s.port port, h.ip ip FROM services s "
+            "JOIN hosts h ON h.id = s.host_id WHERE s.id=?", (hyp.get("service_id"),)).fetchone()
+        if not srow or not (srow["p"] or srow["v"]):
+            return
+        self.on_event("thought", {"msg": f"{hyp['ref']} didn't land ({cls}) — searching the web "
+                                         f"for another way into {srow['p']} {srow['v']}…"})
+        notes = self._exploit_notes(srow["p"], srow["v"])
+        if notes:
+            hid, sid = self.store.resolve_context(self.run_id, srow["ip"], srow["port"])
+            self.store.add_finding(self.run_id, hid, sid, "research-note",
+                                   f"Web research after {hyp['ref']} failed",
+                                   notes[:1500], "info", "unconfirmed")
+            self.on_event("thought", {"msg": "Found web notes — the strategist will weigh them next."})
 
     def _llm_next_move(self, state, reason: str = "") -> dict | None:
         """The pentester brain. Once the mechanical frontier is exhausted, the LLM looks at
