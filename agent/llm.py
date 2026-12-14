@@ -165,6 +165,37 @@ def build_llm(scope=None) -> "tuple[LLM | None, str]":
     return llm, note
 
 
+def build_brains(scope=None) -> "tuple[LLM | None, LLM | None, str]":
+    """Build the run's brain(s): (worker, strategist, note).
+
+    worker      — the selected profile (local by default); runs the cheap, frequent LLM work.
+    strategist  — only when the scope asks for a hybrid (llm.hybrid): a STRONG remote model for
+                  the hard decisions. None when not hybrid or when it can't be built, and the
+                  worker then handles everything (single-brain, exactly as before)."""
+    worker, note = build_llm(scope)
+    strong = None
+    cfg = (scope.raw.get("llm") or {}) if scope is not None else {}
+    if cfg.get("hybrid"):
+        sp = cfg.get("strong") or config.STRONG_PROFILE
+        s = LLM(profile=sp)
+        if not (scope is not None and scope.allow_remote_llm):
+            note = _join(note, "hybrid strategist blocked (scope llm.allow_remote is off)")
+        elif not s.api_key:
+            note = _join(note, f"strategist '{sp}' needs an API key (set {sp.upper()}_API_KEY)")
+        elif not s.preferred:
+            note = _join(note, f"strategist '{sp}' needs a model (set RECON_{sp.upper()}_MODEL)")
+        elif s.available():
+            strong = s
+            note = _join(note, f"hybrid: {worker.model if worker else 'rule-based'} worker + {s.model} strategist")
+        else:
+            note = _join(note, f"strategist '{sp}' not reachable")
+    return worker, strong, note
+
+
+def _join(a, b):
+    return (a + "; " + b) if a else b
+
+
 def _extract_json(text: str) -> dict | None:
     start = text.find("{")
     while start != -1:

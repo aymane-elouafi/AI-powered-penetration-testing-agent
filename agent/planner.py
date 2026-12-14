@@ -102,11 +102,12 @@ def ranges(scope) -> list[str]:
 
 
 class Planner:
-    def __init__(self, scope, store, run_id, llm=None, on_event=None):
+    def __init__(self, scope, store, run_id, llm=None, on_event=None, strong=None):
         self.scope = scope
         self.store = store
         self.run_id = run_id
-        self.llm = llm
+        self.llm = llm                     # worker brain (fast/local)
+        self.strong = strong or llm        # strategist brain for the hard calls; = worker if solo
         self.on_event = on_event or (lambda kind, data: None)   # to stream the LLM's reasoning
         self._done: set[str] = set()      # signatures of actions already proposed
         self._llm_moves = 0               # bounded count of LLM-driven next-moves
@@ -832,8 +833,11 @@ class Planner:
         go through operator approval. Bounded so a weak model can't loop forever — a capable
         remote brain (openrouter/omniroute) gets a longer leash since its moves are worth more
         and it rarely loops; the local 9B stays short because extra moves cost time, not insight."""
-        budget = 30 if getattr(self.llm, "remote", False) else 12
-        if self.llm is None or self._llm_moves >= budget:
+        # The STRATEGIST makes this call — the hard "what now / what's wrong / what's untested"
+        # reasoning. In a hybrid run that's the strong remote model; solo, it's the worker.
+        brain = self.strong
+        budget = 30 if getattr(brain, "remote", False) else 12
+        if brain is None or self._llm_moves >= budget:
             return None
         self._llm_moves += 1
         done = sorted(self._proposed)[-40:]
@@ -863,11 +867,12 @@ class Planner:
             (f"\n\nNOTE: {reason}" if reason else "") +
             "\n\nWhat is the single best next action? JSON only."
         )
-        self.on_event("thought", {"msg": "Thinking about the next move like a pentester…"})
+        who = "strategist" if (self.strong is not self.llm and getattr(brain, "remote", False)) else "pentester"
+        self.on_event("thought", {"msg": f"Thinking about the next move like a {who}…"})
         try:
-            obj = self.llm.chat_json([{"role": "system", "content": sys},
-                                      {"role": "user", "content": user}], max_tokens=800,
-                                     timeout=120, purpose="next-move")
+            obj = brain.chat_json([{"role": "system", "content": sys},
+                                   {"role": "user", "content": user}], max_tokens=800,
+                                  timeout=120, purpose="next-move")
         except Exception:
             return None
         if not obj or obj.get("stop"):

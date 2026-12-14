@@ -25,10 +25,11 @@ ApproveCb = Callable[[dict], bool]
 
 class Engine:
     def __init__(self, scope, store: Store, llm: LLM | None = None,
-                 on_event: Callable[[str, dict], None] | None = None):
+                 on_event: Callable[[str, dict], None] | None = None, strong: LLM | None = None):
         self.scope = scope
         self.store = store
-        self.llm = llm
+        self.llm = llm            # worker: cheap/frequent LLM work (command repair)
+        self.strong = strong      # strategist: the hard decisions (hybrid); None = worker does all
         self.on_event = on_event or (lambda kind, data: None)
 
     def run(self, approve_cb: ApproveCb | None = None, manage_container=True, vpn_ovpn=None,
@@ -37,9 +38,17 @@ class Engine:
         should_stop = should_stop or (lambda: False)
         run_id = self.store.start_run(self.scope)
         self.on_event("run_start", {"run_id": run_id, "engagement": self.scope.engagement})
-        if self.llm is not None:
-            # Record a trace of every model call (profile, model, time, tokens) for the UI.
-            self.llm.on_call = lambda info, rid=run_id: self.store.add_llm_call(rid, info)
+        # Record a trace of every model call (profile, model, time, tokens) for the UI — both
+        # brains in a hybrid run.
+        for brain in (self.llm, self.strong):
+            if brain is not None:
+                brain.on_call = lambda info, rid=run_id: self.store.add_llm_call(rid, info)
+        if self.strong is not None and self.strong is not self.llm:
+            worker = self.llm.model if self.llm is not None else "rule-based"
+            self.on_event("thought", {"msg": f"Hybrid brain online — {worker} worker (fast, local) + "
+                                             f"{self.strong.model} strategist (the hard calls). Every "
+                                             f"choice is still re-checked in code before it runs."})
+        elif self.llm is not None:
             where = "local" if not getattr(self.llm, "remote", False) else f"remote:{self.llm.profile}"
             self.on_event("thought", {"msg": f"LLM brain online ({self.llm.model} via {where}) — "
                                              f"I'll reason about the best path, but every choice is "
@@ -53,7 +62,8 @@ class Engine:
             container.ensure(self.scope, vpn_ovpn)
 
         sandbox = Sandbox(self.scope, run_id)
-        planner = Planner(self.scope, self.store, run_id, llm=self.llm, on_event=self.on_event)
+        planner = Planner(self.scope, self.store, run_id, llm=self.llm, on_event=self.on_event,
+                          strong=self.strong)
         deadline = time.time() + self.scope.max_minutes * 60
         step = 0
         status = "error"

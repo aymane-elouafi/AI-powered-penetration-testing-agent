@@ -29,6 +29,10 @@ for _d in (DATA_DIR, REPORTS_DIR, RUNS_DIR):
 # A remote profile only runs when the scope allows it (llm.allow_remote), because the agent
 # sends evidence about the target to the model. Keys come from the environment, never stored.
 LLM_PROFILE = os.environ.get("RECON_LLM_PROFILE", "local")
+# Hybrid brain: a fast LOCAL worker runs the cheap/frequent LLM work (fixing a broken command),
+# while a STRONG remote strategist makes the few hard calls (what to do next, what looks wrong).
+# RECON_STRONG_PROFILE names which remote profile is the strategist when hybrid is on.
+STRONG_PROFILE = os.environ.get("RECON_STRONG_PROFILE", "openrouter")
 
 LLM_PROFILES = {
     "local": {

@@ -128,10 +128,13 @@ def _run_engine(token: str, req: "StartReq") -> None:
         # so target evidence may go to it; the local default still keeps everything on-box.
         if req.profile in ("openrouter", "omniroute"):
             scope.raw["llm"]["allow_remote"] = True
+    elif req.profile == "hybrid":
+        # Fast local worker + strong remote strategist cooperating. Picking it IS the consent.
+        scope.raw.setdefault("llm", {}).update({"profile": "local", "hybrid": True, "allow_remote": True})
     if req.mode in ("infra", "web", "api"):
         scope.raw["mode"] = req.mode
 
-    llm, llm_note = build_llm(scope)
+    worker, strong, llm_note = build_brains(scope)
     if llm_note:
         sess.emit("thought", {"msg": llm_note})
     store = Store()

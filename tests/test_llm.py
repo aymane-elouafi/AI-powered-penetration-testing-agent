@@ -61,6 +61,27 @@ def test_build_llm_allows_remote_when_permitted(tmp_path, monkeypatch):
     assert built is not None and built.remote is True and built.profile == "openrouter"
 
 
+def test_hybrid_builds_worker_and_strategist(tmp_path, monkeypatch):
+    # fix: hybrid = fast local worker + strong remote strategist, both built.
+    monkeypatch.setitem(config.LLM_PROFILES, "openrouter",
+                        {**config.LLM_PROFILES["openrouter"], "api_key": "x", "model": "claude-strong"})
+    monkeypatch.setattr(llm_mod.LLM, "available", lambda self: True)
+    s = _scope(tmp_path, "llm: {profile: local, hybrid: true, allow_remote: true}\n")
+    worker, strong, note = llm_mod.build_brains(s)
+    assert worker is not None and worker.remote is False          # local worker
+    assert strong is not None and strong.model == "claude-strong"  # remote strategist
+    assert "hybrid" in note
+
+
+def test_hybrid_without_permission_has_no_strategist(tmp_path, monkeypatch):
+    monkeypatch.setitem(config.LLM_PROFILES, "openrouter",
+                        {**config.LLM_PROFILES["openrouter"], "api_key": "x", "model": "claude-strong"})
+    monkeypatch.setattr(llm_mod.LLM, "available", lambda self: True)
+    s = _scope(tmp_path, "llm: {profile: local, hybrid: true}\n")   # allow_remote off
+    worker, strong, note = llm_mod.build_brains(s)
+    assert strong is None and "blocked" in note
+
+
 def test_trace_hook_fires():
     captured = {}
     lo = llm_mod.LLM(profile="local")
