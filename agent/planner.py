@@ -30,27 +30,65 @@ DNS_PORTS = {53}
 FTP_PORTS = {21}
 
 
+# ---------------------------------------------------------------------------
+# METHODOLOGY — the per-service footprinting checklist. The thesis of this project:
+# a specialised agent that runs the COMPLETE checklist for every service, every time, beats
+# a generalist that enumerates lazily. Synthesised from PTES (recon), the OWASP Web Security
+# Testing Guide (web), and HackTricks' per-port "pentesting" pages (the de-facto enumeration
+# reference). Keyed by service family (agent/services.py) so nmap's mislabels don't hide a
+# service. Each entry is (tool, args); the planner fills target/port. The exploit search,
+# credential spray and web-research steps are added on top by the frontier — this is the
+# "don't miss anything" baseline. See docs/METHODOLOGY.md.
+# ---------------------------------------------------------------------------
+_METHODOLOGY = {
+    "smb": [("smb_enum", {}),
+            ("nmap_nse", {"scripts": "smb-protocols,smb-security-mode,smb-os-discovery,"
+                          "smb-enum-shares,smb-enum-users,smb-enum-domains,smb-enum-sessions,"
+                          "smb2-security-mode,smb-vuln-*"})],
+    "ftp": [("nmap_nse", {"scripts": "ftp-anon,ftp-syst,ftp-bounce,ftp-vsftpd-backdoor,ftp-proftpd-backdoor"})],
+    "ssh": [("nmap_nse", {"scripts": "ssh2-enum-algos,ssh-auth-methods,ssh-hostkey,sshv1"})],
+    "telnet": [("nmap_nse", {"scripts": "telnet-encryption,telnet-ntlm-info,banner"})],
+    "smtp": [("nmap_nse", {"scripts": "smtp-commands,smtp-open-relay,smtp-enum-users,smtp-ntlm-info"})],
+    "dns": [("dns_axfr", {}),
+            ("nmap_nse", {"scripts": "dns-nsid,dns-recursion,dns-service-discovery,dns-cache-snoop"})],
+    "pop3": [("nmap_nse", {"scripts": "pop3-capabilities,pop3-ntlm-info"})],
+    "imap": [("nmap_nse", {"scripts": "imap-capabilities,imap-ntlm-info"})],
+    "snmp": [("nmap_nse", {"scripts": "snmp-info,snmp-sysdescr,snmp-interfaces,snmp-processes,snmp-netstat"})],
+    "rpc": [("nfs_exports", {}),
+            ("nmap_nse", {"scripts": "rpcinfo,nfs-showmount,nfs-ls,nfs-statfs"})],
+    "nfs": [("nfs_exports", {}),
+            ("nmap_nse", {"scripts": "nfs-showmount,nfs-ls,nfs-statfs"})],
+    "ldap": [("nmap_nse", {"scripts": "ldap-rootdse,ldap-search"})],
+    "mysql": [("nmap_nse", {"scripts": "mysql-info,mysql-empty-password,mysql-users,mysql-databases,mysql-variables"})],
+    "mssql": [("nmap_nse", {"scripts": "ms-sql-info,ms-sql-ntlm-info,ms-sql-empty-password"})],
+    "postgres": [("nmap_nse", {"scripts": "pgsql-brute"})],
+    "rdp": [("nmap_nse", {"scripts": "rdp-ntlm-info,rdp-enum-encryption"})],
+    "winrm": [("nmap_nse", {"scripts": "http-ntlm-info,http-title"})],
+    "redis": [("nmap_nse", {"scripts": "redis-info"})],
+    "mongodb": [("nmap_nse", {"scripts": "mongodb-info,mongodb-databases"})],
+    "vnc": [("nmap_nse", {"scripts": "vnc-info,vnc-title,realvnc-auth-bypass"})],
+}
+
+
+def _web_plan(svc: dict) -> list[tuple[str, dict]]:
+    tls = services.is_tls(svc)
+    return [("http_fingerprint", {"tls": tls}),
+            ("http_dirs", {"tls": tls, "ext": ".php,.txt,.html,.bak,.zip,.old,.conf,.cgi"}),
+            ("nmap_nse", {"scripts": "http-enum,http-headers,http-title,http-methods,http-robots.txt,"
+                          "http-webdav-scan,http-git,http-config-backup,http-shellshock,http-cookie-flags,"
+                          "http-security-headers"}),
+            ("nikto", {"tls": tls}), ("nuclei_scan", {"tls": tls})]
+
+
 def enum_plan(svc: dict) -> list[tuple[str, dict]]:
-    """The enumeration tools to run for a service — deep footprinting: several tools per
-    service, keyed off port and nmap's name. More tools come from the knowledge base /
-    web research on top of these (see Planner._kb_tools)."""
-    name = (svc.get("name") or "").lower()
-    port = svc.get("port")
-    if port in WEB_PORTS or "http" in name or "ssl" in name:
-        tls = port in TLS_PORTS or "https" in name or "ssl" in name
-        return [("http_fingerprint", {"tls": tls}), ("http_dirs", {"tls": tls}),
-                ("nmap_nse", {"scripts": "http-enum,http-headers,http-title,http-methods"}),
-                ("nikto", {"tls": tls}), ("nuclei_scan", {"tls": tls})]
-    if port in SMB_PORTS or name in ("microsoft-ds", "netbios-ssn", "smb"):
-        # enum4linux-ng -A already lists shares, users and OS; smb_shares (smbclient -L) is a
-        # lighter fallback left to the playbook/LLM, not run by default (it was redundant).
-        return [("smb_enum", {}),
-                ("nmap_nse", {"scripts": "smb-os-discovery,smb-enum-shares,smb-enum-users,smb-vuln-*"})]
-    if port in DNS_PORTS or name == "domain":
-        return [("dns_axfr", {}), ("nmap_nse", {"scripts": "dns-nsid,dns-recursion"})]
-    if port in FTP_PORTS or name == "ftp":
-        return [("nmap_nse", {"scripts": "ftp-anon,ftp-syst"})]
-    return []
+    """The full footprinting checklist for a service — every standard enumeration step for its
+    family, so the agent never misses an obvious route. Web gets its own builder (TLS + a wide
+    dirbust); everything else comes from _METHODOLOGY. More steps are layered on by the
+    knowledge base and web research (Planner._kb_tools)."""
+    fam = services.family(svc)
+    if fam == "web":
+        return _web_plan(svc)
+    return list(_METHODOLOGY.get(fam, []))
 
 
 # Attack-tree promise weights — how much to prioritise each kind of action. A likely
@@ -212,8 +250,11 @@ class Planner:
         # the service is enumerated (like the exploit path) so it doesn't fire at step 2 before
         # we've even learned what's there — and so a user name harvested during enumeration is
         # already in hand for the first spray.
+        # Spray once the service itself is enumerated (not the whole host — one service that
+        # can't finish enumerating must not block all credential testing). Usernames harvested
+        # later by SMB/LDAP re-open the spray via the rounds<2 / new-username logic below.
         proto = creds.proto_for(svc.get("name"), svc.get("port"))
-        if proto and all(self._is_enumerated(s) for s in host["services"]):
+        if proto and self._is_enumerated(svc):
             rounds, last_n = self._cred_state.get(svc["id"], (0, -1))
             now_n = len(self.store.found_creds(self.run_id)) + len(self.store.found_usernames(self.run_id))
             if rounds == 0 or (now_n > last_n and rounds < 2):

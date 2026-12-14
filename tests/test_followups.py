@@ -126,6 +126,30 @@ def test_looks_failed_catches_exit0_failures():
     assert not doctor.looks_failed("[+] user:pass")
 
 
+def test_methodology_covers_many_services(tmp_path):
+    # The core thesis: a thorough per-service checklist, not a lazy few tools. Every common
+    # service family gets its standard enumeration (don't miss a route).
+    from agent.planner import enum_plan
+    def scripts(fam_svc):
+        plan = enum_plan(fam_svc)
+        return " ".join(a.get("scripts", "") for _, a in plan if _ == "nmap_nse")
+    assert "ssh-auth-methods" in scripts({"name": "ssh", "port": 22})
+    assert "smtp-enum-users" in scripts({"name": "smtp", "port": 25})
+    assert "snmp-info" in scripts({"name": "snmp", "port": 161})
+    assert "ms-sql-info" in scripts({"name": "ms-sql-s", "port": 1433})
+    assert "rdp-ntlm-info" in scripts({"name": "ms-wbt-server", "port": 3389})
+    assert "redis-info" in scripts({"name": "redis", "port": 6379})
+    # web gets fingerprint + wide dirbust + nikto + nuclei + http NSE
+    web = [t for t, _ in enum_plan({"name": "http", "port": 80})]
+    assert {"http_fingerprint", "http_dirs", "nikto", "nuclei_scan", "nmap_nse"} <= set(web)
+    # an SSH host actually proposes the ssh enumeration through the planner
+    store, run_id, hid, p = _planner(tmp_path)
+    store.upsert_service(hid, 22, "tcp", "ssh", "OpenSSH", "7.2")
+    acts = _drain(p)
+    store.close()
+    assert any(a["tool"] == "nmap_nse" and "ssh" in a["args"].get("scripts", "") for a in acts)
+
+
 def test_phase_labels():
     assert playbooks.phase_of("nmap_scan") == "identify"
     assert playbooks.phase_of("smb_enum") == "enumerate"
