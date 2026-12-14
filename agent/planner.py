@@ -621,26 +621,25 @@ class Planner:
             return ""
 
     def _research_note(self, host: dict, svc: dict) -> None:
-        """When the agent has NO runnable module for a service that evidence says is vulnerable
-        (e.g. mod_ssl 2.8.4, exploited by an Exploit-DB C script Metasploit doesn't carry),
-        search the web for how to exploit it and keep the notes as a finding + lead for the
-        operator. Bounded, enabled-gated, and a no-op when research is off/unreachable."""
+        """RAG: consult the internet about this service — retrieve + rank web knowledge on how
+        to exploit <product> <version> and keep it as a note the strategist reasons over. Runs
+        for EVERY identified service with a version (the internet is the biggest brain; use it
+        on everything, not only when we're already stuck). Once per component; bounded, enabled-
+        gated, a safe no-op when research is off or unreachable."""
         comps = self._svc_components(svc)
         if not comps:
             return
         key, ver = comps[0]
-        if self._seen(f"research:{key}:{ver}") or not self._research_ok():
-            return
-        if not any(f["port"] == svc["port"] for f in self.store.facts(self.run_id, "vuln_hint")):
-            return   # only research services evidence already flags as vulnerable
-        self.on_event("thought", {"msg": f"No local exploit module for {key} {ver} — searching the web…"})
+        if not ver or self._seen(f"research:{key}:{ver}") or not self._research_ok():
+            return   # need a version to research usefully; once per component
+        self.on_event("thought", {"msg": f"Consulting the web about {key} {ver}…"})
         notes = self._exploit_notes(svc.get("product", ""), ver)
         if notes:
             hid, sid = self.store.resolve_context(self.run_id, host["ip"], svc["port"])
             self.store.add_finding(self.run_id, hid, sid, "research-note",
-                                   f"Web research: exploiting {key} {ver}".strip(),
+                                   f"Web research: {key} {ver}".strip(),
                                    notes[:1500], "info", "unconfirmed")
-            self.on_event("thought", {"msg": f"Research note stored for {key} {ver} (see findings)."})
+            self.on_event("thought", {"msg": f"Web notes on {key} {ver} stored for the strategist."})
 
     # ---- exploit reasoning: search -> read module info -> fit to version -> try, with a ladder ----
 
@@ -710,6 +709,10 @@ class Planner:
         if any(h["status"] == "confirmed" and h["host_id"] == host_id
                for h in self.store.hypotheses(self.run_id)):
             return None
+
+        # RAG: consult the internet about this service first — so the strategist always has
+        # fresh web knowledge about it, whether or not a local module exists.
+        self._research_note(host, svc)
 
         components = self._svc_components(svc)
         os_name = self._svc_os(svc)
