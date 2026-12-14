@@ -152,6 +152,14 @@ def build_llm(scope=None) -> "tuple[LLM | None, str]":
         note = (f"remote model profile '{llm.profile}' is blocked (scope llm.allow_remote is off) — "
                 f"keeping everything on the local model")
         llm = LLM(profile="local")
+    # Point at a concrete misconfiguration instead of a vague "not reachable", so a remote
+    # brain that just needs a key or a model name is easy to fix.
+    if llm.remote and not llm.api_key:
+        return None, (note + "; " if note else "") + \
+            f"profile '{llm.profile}' needs an API key (set {llm.profile.upper()}_API_KEY)"
+    if llm.remote and not llm.preferred:
+        return None, (note + "; " if note else "") + \
+            f"profile '{llm.profile}' needs a model (set RECON_{llm.profile.upper()}_MODEL)"
     if not llm.available():
         return None, (note + "; " if note else "") + f"no model reachable on profile '{llm.profile}'"
     return llm, note

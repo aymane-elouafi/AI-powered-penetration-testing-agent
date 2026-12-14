@@ -17,10 +17,15 @@ for _d in (DATA_DIR, REPORTS_DIR, RUNS_DIR):
 
 # The brain, talked to over the OpenAI-compatible API so the model can be swapped freely.
 # Named PROFILES let you point the same agent at a local model or a hosted router without
-# touching code — pick one with RECON_LLM_PROFILE (or `llm.profile` in the scope file).
+# touching code — pick one with RECON_LLM_PROFILE (or `llm.profile` in the scope file / the UI
+# "brain" selector). The local 9B is the quality ceiling; a frontier model via a remote profile
+# is the single biggest upgrade, which is why it is one setting away.
+#
 #   local      LM Studio / Ollama on this laptop (default; nothing leaves the machine)
-#   openrouter https://openrouter.ai  (set OPENROUTER_API_KEY, RECON_LLM_MODEL)
-#   omniroute  an OmniRoute gateway   (set OMNIROUTE_API_KEY, RECON_OMNIROUTE_URL, RECON_LLM_MODEL)
+#   openrouter https://openrouter.ai — set OPENROUTER_API_KEY; model via RECON_OPENROUTER_MODEL
+#   omniroute  any OpenAI-compatible gateway — set OMNIROUTE_API_KEY, RECON_OMNIROUTE_URL (the
+#              gateway's /v1 base), RECON_OMNIROUTE_MODEL (a model id the gateway routes to)
+#
 # A remote profile only runs when the scope allows it (llm.allow_remote), because the agent
 # sends evidence about the target to the model. Keys come from the environment, never stored.
 LLM_PROFILE = os.environ.get("RECON_LLM_PROFILE", "local")
@@ -37,14 +42,16 @@ LLM_PROFILES = {
     },
     "openrouter": {
         "base_url": os.environ.get("RECON_OPENROUTER_URL", "https://openrouter.ai/api/v1"),
-        "model": os.environ.get("RECON_LLM_MODEL", "anthropic/claude-sonnet-4.5"),
+        # per-profile model env, so pointing OpenRouter at a model doesn't change the local one.
+        "model": os.environ.get("RECON_OPENROUTER_MODEL",
+                                os.environ.get("RECON_LLM_MODEL", "anthropic/claude-sonnet-4.5")),
         "api_key": os.environ.get("OPENROUTER_API_KEY", ""),
         "remote": True,
         "extra": {},
     },
     "omniroute": {
         "base_url": os.environ.get("RECON_OMNIROUTE_URL", "http://127.0.0.1:8080/v1"),
-        "model": os.environ.get("RECON_LLM_MODEL", ""),
+        "model": os.environ.get("RECON_OMNIROUTE_MODEL", os.environ.get("RECON_LLM_MODEL", "")),
         "api_key": os.environ.get("OMNIROUTE_API_KEY", ""),
         "remote": True,
         "extra": {},

@@ -124,6 +124,10 @@ def _run_engine(token: str, req: "StartReq") -> None:
         scope.autonomy = req.autonomy
     if req.profile in ("local", "openrouter", "omniroute"):
         scope.raw.setdefault("llm", {})["profile"] = req.profile
+        # Explicitly picking a remote brain in the UI IS the consent the privacy gate asks for,
+        # so target evidence may go to it; the local default still keeps everything on-box.
+        if req.profile in ("openrouter", "omniroute"):
+            scope.raw["llm"]["allow_remote"] = True
     if req.mode in ("infra", "web", "api"):
         scope.raw["mode"] = req.mode
 
