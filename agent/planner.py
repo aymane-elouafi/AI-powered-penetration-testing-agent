@@ -829,8 +829,11 @@ class Planner:
         exposed file, follow a web path, reuse a found credential, enumerate deeper, or go for
         an exploit. It may pick any typed tool, or run_command for anything they don't cover.
         Every move is scope-locked + deduped; run_command (medium/low) and msf_exploit always
-        go through operator approval. Bounded so a weak model can't loop forever."""
-        if self.llm is None or self._llm_moves >= 12:
+        go through operator approval. Bounded so a weak model can't loop forever — a capable
+        remote brain (openrouter/omniroute) gets a longer leash since its moves are worth more
+        and it rarely loops; the local 9B stays short because extra moves cost time, not insight."""
+        budget = 30 if getattr(self.llm, "remote", False) else 12
+        if self.llm is None or self._llm_moves >= budget:
             return None
         self._llm_moves += 1
         done = sorted(self._proposed)[-40:]
